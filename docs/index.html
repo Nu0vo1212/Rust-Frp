@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NFrp Docs · Rust 实现的内网穿透工具</title>
+<meta name="description" content="NFrp — Rust 重实现的内网穿透工具，完整兼容官方 frp 协议 v1/v2。配置、协议、安全、API 与变更记录。">
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content="NFrp Documentation">
+<meta property="og:description" content="A Rust NAT traversal tool, fully wire-compatible with the official frp protocol v1 / v2">
+<meta property="og:type" content="website">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png">
+<link rel="icon" type="image/png" sizes="128x128" href="assets/icon-128.png">
+<link rel="apple-touch-icon" href="assets/icon-256.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+
+<div class="progress-bar" id="progressBar"></div>
+<!-- ====================== Top bar ====================== -->
+<header class="header">
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Open navigation" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+  </button>
+
+  <a class="brand" href="#/overview">
+    <img class="brand-mark" src="assets/icon-128.png" alt="NFrp" width="26" height="26">
+    <span>NFrp</span>
+    <span class="brand-sub" id="verBadge">0.7.7</span>
+  </a>
+
+  <div class="header-spacer"></div>
+
+  <div class="header-actions">
+    <button class="lang-btn" id="langBtn" aria-label="Switch language">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+      <span id="langLabel">EN</span>
+    </button>
+    <a class="icon-btn" id="ghLink" href="https://github.com/Nu0vo1212/Rust-Frp" target="_blank" rel="noopener" aria-label="GitHub repository">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.55v-1.94c-3.2.7-3.88-1.54-3.88-1.54-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.24 2.76.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.66.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+    </a>
+    <button class="icon-btn" id="themeBtn" aria-label="Toggle theme">
+      <svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="scrim" id="scrim"></div>
+
+<!-- ====================== Sidebar ====================== -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation navigation">
+  <div class="nav-indicator" id="navIndicator"></div>
+  <div class="nav-group">
+    <div class="nav-title" data-i18n="grp-start">开始</div>
+    <a class="nav-link" href="#/overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg><span data-i18n="nav-home">概览</span></a>
+    <a class="nav-link" href="#/installation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg><span data-i18n="nav-install">安装</span></a>
+    <a class="nav-link" href="#/quick-start"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8z"/></svg><span data-i18n="nav-quickstart">快速开始</span></a>
+  </div>
+
+  <div class="nav-group">
+    <div class="nav-title" data-i18n="grp-config">配置</div>
+    <a class="nav-link" href="#/server-configuration"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg><span data-i18n="nav-config-server">服务端</span></a>
+    <a class="nav-link" href="#/client-configuration"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span data-i18n="nav-config-client">客户端</span></a>
+    <a class="nav-link" href="#/proxy-types"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span data-i18n="nav-proxies">代理类型</span></a>
+    <a class="nav-link" href="#/plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5M9 7V2M15 7V2"/><path d="M6 7h12a1 1 0 0 1 1 1v4a6 6 0 0 1-6 6h-2a6 6 0 0 1-6-6V8a1 1 0 0 1 1-1z"/></svg><span data-i18n="nav-plugins">插件</span></a>
+    <a class="nav-link" href="#/transports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg><span data-i18n="nav-transports">传输层</span></a>
+  </div>
+
+  <div class="nav-group">
+    <div class="nav-title" data-i18n="grp-protocol">协议</div>
+    <a class="nav-link" href="#/wire-protocol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg><span data-i18n="nav-protocol">线协议总览</span></a>
+    <a class="nav-link" href="#/protocol-v1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span data-i18n="nav-protocol-v1">v1 与加密</span></a>
+    <a class="nav-link" href="#/protocol-v2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span data-i18n="nav-protocol-v2">v2 与 AEAD</span></a>
+    <a class="nav-link" href="#/message-types"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span data-i18n="nav-messages">消息类型</span></a>
+    <a class="nav-link" href="#/nlink"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h9"/><path d="M12 9.5V4M12 14.5V20"/></svg><span data-i18n="nav-nlink">NLink v1 协议</span></a>
+  </div>
+
+  <div class="nav-group">
+    <div class="nav-title" data-i18n="grp-security">安全</div>
+    <a class="nav-link" href="#/security-model"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span data-i18n="nav-security">安全模型</span></a>
+    <a class="nav-link" href="#/acl-and-rbac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/></svg><span data-i18n="nav-acl-rbac">ACL 与 RBAC</span></a>
+    <a class="nav-link" href="#/audit-log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg><span data-i18n="nav-audit">审计日志</span></a>
+    <a class="nav-link" href="#/security-history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg><span data-i18n="nav-changes">安全修复史</span></a>
+  </div>
+
+  <div class="nav-group">
+    <div class="nav-title" data-i18n="grp-reference">参考</div>
+    <a class="nav-link" href="#/http-api"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg><span data-i18n="nav-api">HTTP API</span></a>
+    <a class="nav-link" href="#/use-as-library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span data-i18n="nav-library">作为库使用</span></a>
+    <a class="nav-link" href="#/frp-interoperability"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span data-i18n="nav-compat">与官方 frp 互通</span></a>
+  </div>
+</nav>
+
+<!-- ====================== Main ====================== -->
+<main class="main">
+<div class="content" id="content">
+
+<!-- ============ Overview ============ -->
+<section class="page" id="page-home" hidden>
+  <div class="hero">
+    <span class="hero-badge reveal"><span class="dot"></span><span data-i18n="hero-badge">v0.7.7 · 与 frp 0.71.0 实测互通</span></span>
+    <h1 class="reveal"><span data-i18n="hero-title-1">把内网服务</span><span class="grad" data-i18n="hero-title-2">安全地</span><span data-i18n="hero-title-3">带到公网</span></h1>
+    <p class="lead reveal" data-i18n="hero-lead">
+      NFrp 是 fatedier/frp 的 Rust 重实现，完整兼容官方线协议 v1 与 v2。
+      官方 frpc 与 frps 无需修改任何配置即可连接，而服务端常驻内存只有几兆字节。
+    </p>
+    <div class="hero-actions reveal">
+      <a class="btn primary" href="#/quick-start">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        <span data-i18n="btn-quickstart">快速开始</span>
+      </a>
+      <a class="btn" href="#/wire-protocol">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
+        <span data-i18n="btn-protocol">线协议</span>
+      </a>
+      <a class="btn" href="https://github.com/Nu0vo1212/Rust-Frp/releases" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
+        <span data-i18n="btn-download">下载</span>
+      </a>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat reveal" data-count="3.5" data-suffix=" MB"><div class="stat-value">3.5 MB</div><div class="stat-label" data-i18n="stat-memory">服务端常驻内存</div></div>
+    <div class="stat reveal" data-count="140"><div class="stat-value">140</div><div class="stat-label" data-i18n="stat-fixes">已修复安全问题</div></div>
+    <div class="stat reveal" data-count="1010"><div class="stat-value">1010</div><div class="stat-label" data-i18n="stat-tests">自动化测试</div></div>
+    <div class="stat reveal" data-count="8"><div class="stat-value">8</div><div class="stat-label" data-i18n="stat-proxies">代理类型</div></div>
+  </div>
+
+  <h2 data-i18n="h-why">为什么用它</h2>
+  <div class="cards">
+    <div class="card reveal">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></div>
+      <h4 data-i18n="why1-t">零配置互通</h4>
+      <p data-i18n="why1-d">与官方 frps / frpc 0.71.0 实测互通。默认走 v1，与服务端默认值一致，官方客户端不用改一个字段就能连上。</p>
+    </div>
+    <div class="card reveal">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8z"/></svg></div>
+      <h4 data-i18n="why2-t">内存占用低一个数量级</h4>
+      <p data-i18n="why2-d">同负载下 Go 版 frps 为 28.8 至 31.8 MB，NFrp 约 3.5 MB。单文件部署，无运行时依赖。</p>
+    </div>
+    <div class="card reveal">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+      <h4 data-i18n="why3-t">按安全产品的标准做</h4>
+      <p data-i18n="why3-d">十轮安全审计、140 项修复、每项都带回归测试与退回验证。ACL 覆盖全部数据面入口。</p>
+    </div>
+    <div class="card reveal">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div>
+      <h4 data-i18n="why4-t">八种代理类型齐全</h4>
+      <p data-i18n="why4-d">tcp / udp / http / https / tcpmux / stcp / sudp / xtcp，与官方清单完全一致，含 UDP 打洞直连。</p>
+    </div>
+    <div class="card reveal">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div>
+      <h4 data-i18n="why5-t">也能当库用</h4>
+      <p data-i18n="why5-d">nfrp-common 已发布到 crates.io。只想要协议解析、配置读写、加密实现时，不必跑整个穿透服务。</p>
+    </div>
+    <div class="card reveal">
+      <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></div>
+      <h4 data-i18n="why6-t">四种传输层</h4>
+      <p data-i18n="why6-d">TCP、KCP、QUIC、WebSocket，外加 TLS 封装。弱网可以用 KCP，过 HTTP 代理可以用 WebSocket。</p>
+    </div>
+  </div>
+
+  <h2 data-i18n="h-howto">这份文档怎么读</h2>
+  <div class="table-wrap reveal">
+    <table>
+      <thead><tr><th data-i18n="th-want">你想做的事</th><th data-i18n="th-where">看哪里</th></tr></thead>
+      <tbody>
+        <tr><td data-i18n="row1-a">先把它跑起来</td><td><a href="#/installation" data-i18n="nav-install">安装</a> <span data-i18n="then">然后</span> <a href="#/quick-start" data-i18n="nav-quickstart">快速开始</a></td></tr>
+        <tr><td data-i18n="row2-a">改配置</td><td><a href="#/server-configuration" data-i18n="nav-config-server">服务端</a> · <a href="#/client-configuration" data-i18n="nav-config-client">客户端</a></td></tr>
+        <tr><td data-i18n="row3-a">选代理类型或传输层</td><td><a href="#/proxy-types" data-i18n="nav-proxies">代理类型</a> · <a href="#/transports" data-i18n="nav-transports">传输层</a></td></tr>
+        <tr><td data-i18n="row4-a">理解它怎么和 frp 通信</td><td><a href="#/wire-protocol" data-i18n="nav-protocol">线协议</a> · <a href="#/protocol-v1">v1</a> · <a href="#/protocol-v2">v2</a></td></tr>
+        <tr><td data-i18n="row5-a">限制谁能连、能做什么</td><td><a href="#/acl-and-rbac" data-i18n="nav-acl-rbac">ACL 与 RBAC</a> · <a href="#/security-model" data-i18n="nav-security">安全模型</a></td></tr>
+        <tr><td data-i18n="row6-a">在代码里用它的协议实现</td><td><a href="#/use-as-library" data-i18n="nav-library">作为库使用</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ Installation ============ -->
+<section class="page" id="page-install" hidden>
+  <h1 data-i18n="inst-title">安装</h1>
+  <p class="lead" data-i18n="inst-lead">三种方式，按你的场景选。</p>
+
+  <h2 data-i18n="inst-h1">方式一：下载预编译二进制</h2>
+  <p data-i18n="inst-p1">从 Releases 取对应平台的包：</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th data-i18n="th-platform">平台</th><th data-i18n="th-file">文件</th><th data-i18n="th-notes">说明</th></tr></thead>
+      <tbody>
+        <tr><td>Windows amd64</td><td><code>nfrp-windows-amd64.zip</code></td><td data-i18n="inst-win">frps.exe / frpc.exe</td></tr>
+        <tr><td>Linux amd64</td><td><code>nfrp-linux-amd64.tar.gz</code></td><td data-i18n="inst-lin-amd">动态链接 glibc</td></tr>
+        <tr><td>Linux arm64</td><td><code>nfrp-linux-arm64.tar.gz</code></td><td data-i18n="inst-lin-arm">全静态，无 glibc 依赖</td></tr>
+        <tr><td>Android</td><td><code>nfrp-android-v0.7.7.zip</code></td><td data-i18n="inst-android">aarch64 与 x86_64</td></tr>
+        <tr><td data-i18n="inst-src">源码</td><td><code>nfrp-src-077.tar.gz</code></td><td data-i18n="inst-src-note">完整源码快照</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 data-i18n="inst-h2">方式二：通过 crates.io</h2>
+  <p data-i18n="inst-p2">已装 Rust 工具链的话最省事：</p>
+  <pre><code>cargo install nfrp-server nfrp-client</code></pre>
+
+  <div class="callout">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+    <div>
+      <strong data-i18n="inst-ver-t">版本号是分开的</strong>
+      <p data-i18n="inst-ver-d">crates.io 上的版本与本页 Release 的版本相互独立。比如 Release 是 v0.7.7 而 crates.io 上的构建可能更早，因为 crates.io 不允许重发同一版本号，连修个 README 也得升版本。功能以 Release 为准。</p>
+    </div>
+  </div>
+
+  <h2 data-i18n="inst-h3">方式三：从源码构建</h2>
+  <pre><code>git clone https://github.com/Nu0vo1212/Rust-Frp
+cd Rust-Frp
+cargo build --release
+# 产物在 target/release/ 下</code></pre>
+
+  <h2 data-i18n="inst-h4">验证安装</h2>
+  <pre><code>nfrp-server -V     # nfrp-server 0.7.7
+nfrp-server -v     # 0.71.0    输出 frp 协议版本
+nfrp-client -V     # nfrp-client 0.7.7</code></pre>
+
+  <div class="callout">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+    <div>
+      <strong data-i18n="inst-v-t">-v 为什么输出 0.71.0</strong>
+      <p data-i18n="inst-v-d">这是刻意的。很多管理面板会读 -v 判断对端版本，输出成 0.71.0 才会被当成正常的 frp 对待。要看 NFrp 自己的版本用 -V。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Quick start ============ -->
+<section class="page" id="page-quickstart" hidden>
+  <h1 data-i18n="qs-title">快速开始</h1>
+  <p class="lead" data-i18n="qs-lead">两分钟跑通一条隧道：把内网的 SSH 服务暴露到公网。</p>
+
+  <h2 data-i18n="qs-h1">第一步：在公网服务器上启动 frps</h2>
+  <pre><code>cat &gt; frps.toml &lt;&lt;'EOF'
+bind_addr = "0.0.0.0"
+bind_port = 7000
+
+[auth]
+token = "换成你自己的长口令"
+EOF
+
+nfrp-server -c frps.toml</code></pre>
+
+  <div class="callout warn">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+    <div>
+      <strong data-i18n="qs-warn-t">一定要配 auth.token</strong>
+      <p data-i18n="qs-warn-d">不配 token 又绑在对外地址上，服务端会拒绝启动，因为那等于对外开放一个无认证的穿透节点。这是刻意的。</p>
+    </div>
+  </div>
+
+  <h2 data-i18n="qs-h2">第二步：在内网机器上启动 frpc</h2>
+  <pre><code>cat &gt; frpc.toml &lt;&lt;'EOF'
+server_addr = "你的服务器 IP"
+server_port = 7000
+
+[auth]
+token = "与上面一致的口令"
+
+[[proxies]]
+name = "ssh"
+type = "tcp"
+local_ip = "127.0.0.1"
+local_port = 22
+remote_port = 6000
+EOF
+
+nfrp-client -c frpc.toml</code></pre>
+
+  <h2 data-i18n="qs-h3">第三步：连</h2>
+  <pre><code>ssh -p 6000 你的用户名@你的服务器IP</code></pre>
+  <p data-i18n="qs-p3">流量路径是：你的终端，服务器 6000 端口，加密隧道，内网机器的 22 端口。</p>
+
+  <h2 data-i18n="qs-h4">如果用的是官方 frpc</h2>
+  <p data-i18n="qs-p4">什么都不用改。NFrp 的 frps 默认走 v1，与官方默认值一致，官方 frpc 直接连就行：</p>
+  <pre><code># 官方 frpc 直接指向 nfrp-server 的端口即可
+./frpc -c frpc.toml</code></pre>
+
+  <h2 data-i18n="qs-h5">下一步</h2>
+  <ul>
+    <li><span data-i18n="qs-next1">要按域名访问 HTTP 服务，看</span> <a href="#/proxy-types" data-i18n="nav-proxies">代理类型</a></li>
+    <li><span data-i18n="qs-next2">要做点对点直连（不经服务端），看</span> <a href="#/proxy-types">xtcp</a></li>
+    <li><span data-i18n="qs-next3">要限制来源 IP，看</span> <a href="#/acl-and-rbac">ACL</a></li>
+    <li><span data-i18n="qs-next4">要开管理面板，看</span> <a href="#/server-configuration" data-i18n="nav-config-server">服务端</a></li>
+  </ul>
+</section>
+
+<!-- dynamic pages injected here -->
+<div id="dynamicPages"></div>
+
+<div class="pager-slot" id="pagerSlot"></div>
+</div>
+</main>
+
+<script src="assets/i18n.js"></script>
+<script src="assets/pages.en.js"></script>
+<script src="assets/pages.zh.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

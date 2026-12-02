@@ -1,0 +1,14 @@
+# NFrp 服务端 UCI 配置（/etc/config/frps）
+#
+# 这个文件只控制「服务怎么起」，隧道本身的配置仍写在 /etc/frp/frps.toml ——
+# 那边是官方 frp 的配置格式，改了就不兼容第三方面板下发的配置。
+#
+# 改完执行：/etc/init.d/frps restart
+
+config frps 'main'
+	# 是否随开机启动（0 = 只保留配置、不启动）
+	option enabled '1'
+	# frps 的配置文件路径
+	option config '/etc/frp/frps.toml'
+	# 覆盖配置里的日志级别（trace/debug/info/warn/error）；留空表示用配置文件里的值
+	option log_level ''

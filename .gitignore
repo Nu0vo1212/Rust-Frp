@@ -1,6 +1,10 @@
 # 构建产物
 /target
 
+# 交叉编译 / WSL 构建用的独立 target 目录（体积大，不入库）
+/target-linux
+/target-cross
+
 # 本机构建目录固定（含 Windows 绝对路径，不能带到 Linux CI 上）
 /.cargo/config.toml
 

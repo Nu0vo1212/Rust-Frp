@@ -1,0 +1,140 @@
+{
+  "official_version": "0.71.0",
+  "comment": "上游差分语料库。expect 是本项目记录的期望（与官方 frp 0.71.0 实测一致）；差分台把官方当 oracle，一旦 oracle 与本表不一致就说明语料或官方行为漂移了。",
+  "cases": [
+    {
+      "id": "server-minimal",
+      "side": "server",
+      "file": "server/legal/minimal.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "server-auth-token",
+      "side": "server",
+      "file": "server/legal/auth-token.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "server-vhost",
+      "side": "server",
+      "file": "server/legal/vhost.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "server-transport-udp",
+      "side": "server",
+      "file": "server/legal/transport-udp.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "server-allow-ports",
+      "side": "server",
+      "file": "server/legal/allow-ports.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "server-dashboard",
+      "side": "server",
+      "file": "server/legal/dashboard.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "server-unknown-key",
+      "side": "server",
+      "file": "server/illegal/unknown-key.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "server-port-wrong-type",
+      "side": "server",
+      "file": "server/illegal/port-wrong-type.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "server-port-out-of-range",
+      "side": "server",
+      "file": "server/illegal/port-out-of-range.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "server-syntax-error",
+      "side": "server",
+      "file": "server/illegal/syntax-error.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "server-duplicate-key",
+      "side": "server",
+      "file": "server/illegal/duplicate-key.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "client-minimal",
+      "side": "client",
+      "file": "client/legal/minimal.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "client-tcp",
+      "side": "client",
+      "file": "client/legal/tcp.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "client-http-subdomain",
+      "side": "client",
+      "file": "client/legal/http-subdomain.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "client-stcp-xtcp",
+      "side": "client",
+      "file": "client/legal/stcp-xtcp.toml",
+      "expect": "accept"
+    },
+    {
+      "id": "client-range-ports",
+      "side": "client",
+      "file": "client/illegal/range-ports.toml",
+      "expect": "reject",
+      "note": "0.71.0 的 remotePort 是 int，字符串区间（\"6100-6105\"）在 verify 阶段就被拒；本项目同样拒绝。"
+    },
+    {
+      "id": "client-unknown-key",
+      "side": "client",
+      "file": "client/illegal/unknown-key.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "client-bad-proxy-type",
+      "side": "client",
+      "file": "client/illegal/bad-proxy-type.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "client-missing-name",
+      "side": "client",
+      "file": "client/illegal/missing-name.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "client-duplicate-name",
+      "side": "client",
+      "file": "client/illegal/duplicate-name.toml",
+      "expect": "reject"
+    },
+    {
+      "id": "client-port-out-of-range",
+      "side": "client",
+      "file": "client/divergent/remote-port-70000.toml",
+      "expect": "accept",
+      "note": "官方 frpc verify **不**校验 remotePort 上界（70000 也能过，运行时才失败）；本项目在 verify 阶段就拒绝。属于已登记的差异（更早失败，不改变合法配置的行为）。"
+    },
+    {
+      "id": "client-syntax-error",
+      "side": "client",
+      "file": "client/illegal/syntax-error.toml",
+      "expect": "reject"
+    }
+  ]
+}

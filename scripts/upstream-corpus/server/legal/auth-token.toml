@@ -1,0 +1,4 @@
+bindPort = 7000
+
+auth.method = "token"
+auth.token = "corpus-token-0123456789abcdef"

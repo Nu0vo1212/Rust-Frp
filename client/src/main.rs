@@ -15,6 +15,8 @@ mod registry;
 mod store;
 mod udp_proxy;
 mod visitor;
+// VirtualNet 客户端侧随 feature 裁剪
+#[cfg(feature = "vnet")]
 mod vnet;
 mod web;
 
@@ -41,7 +43,9 @@ use nfrp_common::{
 use tracing::{debug, error, info, warn};
 
 pub(crate) use link::ServerLink;
-pub(crate) use session::{current_credential, ClientSession};
+#[cfg(feature = "vnet")]
+pub(crate) use session::current_credential;
+pub(crate) use session::ClientSession;
 pub(crate) use work_conn::spawn_work_conn;
 
 use crate::{
@@ -271,6 +275,7 @@ async fn main() -> Result<()> {
     //
     // 与普通代理不同，它**不是**由控制会话驱动的：控制连接断了虚拟网络照样
     // 应该重连（两条连接本来就独立），所以单独起一个常驻任务。
+    #[cfg(feature = "vnet")]
     if cfg.virtual_net.is_enabled() {
         // 配置写错要在启动时就报出来，而不是等用户对着"网卡没出来"发呆
         cfg.virtual_net.validate()?;
@@ -287,6 +292,12 @@ async fn main() -> Result<()> {
                 error!("VirtualNet 已停止：{e:#}");
             }
         });
+    }
+
+    // 没编 vnet 却配了 [virtualNet]：必须明确拒绝，不能让用户以为网卡在跑
+    #[cfg(not(feature = "vnet"))]
+    if cfg.virtual_net.is_enabled() {
+        bail!("本产物未编译 VirtualNet 支持（vnet feature），请换用带 vnet 的构建");
     }
 
     // 代理表是**进程级**的：本地管理界面与会话共用同一张表。

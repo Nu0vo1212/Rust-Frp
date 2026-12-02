@@ -28,11 +28,12 @@ use nfrp_common::{
 use tokio::net::{TcpListener, UdpSocket};
 use tracing::{debug, error, info, warn};
 
+#[cfg(feature = "vnet")]
+use crate::vnet;
 use crate::{
     dashboard,
     registry::{Registry, ServerLimits},
     vhost::{self, VhostTable},
-    vnet,
 };
 
 use super::conn::{handle_conn, handle_frp_stream, handle_stream};
@@ -142,7 +143,14 @@ pub fn preflight(cfg: &ServerConfig) -> Result<()> {
         let _ = frp::tls::server_config_from_pem_with_ca(cert, key, "")
             .with_context(|| format!("加载面板 HTTPS 证书失败（{cert} / {key}）"))?;
     }
+    #[cfg(feature = "ssh_gateway")]
     crate::ssh_gateway::validate_config(cfg)?;
+    // 没编 ssh_gateway 时，配置里打开了它就必须在启动/--check 阶段明确拒绝，
+    // 不能等到客户端 SSH 上来才发现连不上。
+    #[cfg(not(feature = "ssh_gateway"))]
+    if cfg.ssh_tunnel_gateway.enabled() {
+        anyhow::bail!("本产物未编译 SSH 隧道网关支持（ssh_gateway feature）");
+    }
     Ok(())
 }
 
@@ -408,6 +416,7 @@ pub async fn serve_on_with(
     }
 
     // 官方 `[sshTunnelGateway]`：SSH 反向隧道入口。
+    #[cfg(feature = "ssh_gateway")]
     if cfg.ssh_tunnel_gateway.enabled() {
         let bind_addr = cfg.bind_addr.clone();
         crate::ssh_gateway::run(cfg.clone(), registry.clone(), security.clone(), &bind_addr)
@@ -505,6 +514,7 @@ pub async fn serve_on_with(
     }
 
     // VirtualNet 虚拟网络：单独一个端口，不配就完全不启用（默认）。
+    #[cfg(feature = "vnet")]
     if let Some(vport) = cfg.vnet_listen_port() {
         // 配置写错必须拦住启动：网段/网关联不对，客户端连上来也只会拿到
         // 一堆莫名其妙的分配结果，不如当场报出来。
@@ -518,6 +528,13 @@ pub async fn serve_on_with(
             .with_context(|| format!("监听 VirtualNet {addr} 失败"))?;
         info!("VirtualNet 虚拟网络已监听 {addr}（三层转发，客户端需 root/CAP_NET_ADMIN）");
         tokio::spawn(vnet::run(listener, hub, registry.clone()));
+    }
+
+    // 关掉 vnet feature 时，配置里写了 vnet 端口必须**明确拒绝**：
+    // 静默忽略会让运维以为虚拟网络在跑，排查起来毫无线索。
+    #[cfg(not(feature = "vnet"))]
+    if cfg.vnet_listen_port().is_some() {
+        anyhow::bail!("本产物未编译 VirtualNet 支持（vnet feature），请换用带 vnet 的构建");
     }
 
     // QUIC 传输。
@@ -605,52 +622,61 @@ pub async fn serve_on_with(
     // 只能另开端口靠源地址区分客户端（见 `KcpListener` 的注释）。
     // 上面跑的仍然是 yamux + frp，所以 `tcp_mux` 开关对它同样生效。
     if let Some(kport) = cfg.kcp_bind_port {
-        let kaddr = util::resolve_addr(&format!("{}:{}", cfg.bind_addr, kport))
-            .await
-            .with_context(|| format!("解析 KCP 地址 {}:{} 失败", cfg.bind_addr, kport))?;
-        // 会话上限可配（默认 1024，约 15 MB 峰值）。
-        //
-        // 这是内存上界的**唯一**决定因素：KCP 每会话约 15.3 KB。
-        // 超大规模部署应该拆实例或改用 TCP/QUIC 承载控制连接，
-        // 而不是无限调大这个值。
-        let max_sess = if cfg.kcp_max_sessions == 0 {
-            nfrp_common::frp::kcp::MAX_KCP_SESSIONS
-        } else {
-            cfg.kcp_max_sessions
-        };
-        let listener = frp::kcp::KcpListener::bind(kaddr)
-            .await
-            .with_context(|| format!("监听 KCP {kaddr} 失败（端口可能被占用）"))?
-            .with_max_sessions(max_sess);
-        info!(
-            "KCP 传输已启用，UDP {kaddr}（TCP {addr} 照旧可用），会话上限 {}",
-            listener.max_sessions()
-        );
-        let cfg2 = cfg.clone();
-        let registry2 = registry.clone();
-        tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    Ok((stream, peer)) => {
-                        let cfg = cfg2.clone();
-                        let registry = registry2.clone();
-                        tokio::spawn(async move {
-                            let stream: BoxStream = Box::pin(stream);
-                            // secure=false：KCP 不自带加密，按 tcp_mux 走 yamux 探测
-                            if let Err(e) = handle_stream(stream, peer, cfg, registry, false).await
-                            {
-                                debug!(%peer, "KCP 会话结束：{e:#}");
-                            }
-                        });
-                    }
-                    Err(e) => {
-                        // 单个收包错误不该把整个监听循环打死
-                        warn!("KCP accept 失败：{e}");
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+        #[cfg(not(feature = "kcp"))]
+        {
+            let _ = kport;
+            anyhow::bail!("本产物未编译 KCP 传输支持（kcp feature），请换用带 kcp 的构建");
+        }
+        #[cfg(feature = "kcp")]
+        {
+            let kaddr = util::resolve_addr(&format!("{}:{}", cfg.bind_addr, kport))
+                .await
+                .with_context(|| format!("解析 KCP 地址 {}:{} 失败", cfg.bind_addr, kport))?;
+            // 会话上限可配（默认 1024，约 15 MB 峰值）。
+            //
+            // 这是内存上界的**唯一**决定因素：KCP 每会话约 15.3 KB。
+            // 超大规模部署应该拆实例或改用 TCP/QUIC 承载控制连接，
+            // 而不是无限调大这个值。
+            let max_sess = if cfg.kcp_max_sessions == 0 {
+                nfrp_common::frp::kcp::MAX_KCP_SESSIONS
+            } else {
+                cfg.kcp_max_sessions
+            };
+            let listener = frp::kcp::KcpListener::bind(kaddr)
+                .await
+                .with_context(|| format!("监听 KCP {kaddr} 失败（端口可能被占用）"))?
+                .with_max_sessions(max_sess);
+            info!(
+                "KCP 传输已启用，UDP {kaddr}（TCP {addr} 照旧可用），会话上限 {}",
+                listener.max_sessions()
+            );
+            let cfg2 = cfg.clone();
+            let registry2 = registry.clone();
+            tokio::spawn(async move {
+                loop {
+                    match listener.accept().await {
+                        Ok((stream, peer)) => {
+                            let cfg = cfg2.clone();
+                            let registry = registry2.clone();
+                            tokio::spawn(async move {
+                                let stream: BoxStream = Box::pin(stream);
+                                // secure=false：KCP 不自带加密，按 tcp_mux 走 yamux 探测
+                                if let Err(e) =
+                                    handle_stream(stream, peer, cfg, registry, false).await
+                                {
+                                    debug!(%peer, "KCP 会话结束：{e:#}");
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            // 单个收包错误不该把整个监听循环打死
+                            warn!("KCP accept 失败：{e}");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
     }
 
     let shutdown = util::shutdown_signal();

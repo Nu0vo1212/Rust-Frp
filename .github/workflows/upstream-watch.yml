@@ -1,0 +1,150 @@
+name: Upstream watch
+
+# 上游 frp 每发一版，兼容性承诺就可能被悄悄打破：新增必填字段、改严格模式的
+# 报错、改 CLI 选项名、动握手字段。以前只有人恰好想起来才验。
+# 这个工作流每天查一次 fatedier/frp 的最新 Release：
+#   - 和 scripts/upstream-version.txt 里钉住的版本一样 → 什么都不做；
+#   - 有新版本 → 用新版本跑一遍差分台，把 JSON 报告传成 artifact，
+#     并按版本号开一个 issue（已存在就追加评论，不重复开）。
+#
+# 差分台本身的红/绿不影响开 issue：这里要的是「把差异摆出来」，不是阻止合并。
+# 真正的行为对齐仍然在 release 分支上人工处理 + 更新钉住的版本号。
+
+on:
+  schedule:
+    # 每天 03:17 UTC（比整点错开，避开 GitHub 的调度高峰）
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "只检查指定版本（不带 v，例如 0.72.0）；留空则查最新 Release"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: diff vs latest frp
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: resolve latest upstream version
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            latest="${INPUT_VERSION#v}"
+          else
+            latest=$(gh api repos/fatedier/frp/releases/latest --jq .tag_name)
+            latest="${latest#v}"
+          fi
+          if ! printf '%s' "$latest" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::解析出的上游版本非法：$latest"
+            exit 1
+          fi
+          pinned=$(tr -d '[:space:]' < scripts/upstream-version.txt)
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          if [ "$latest" = "$pinned" ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "上游仍是 $pinned，无需动作"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "发现新版本：$pinned -> $latest"
+          fi
+
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        if: steps.latest.outputs.new == 'true'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: steps.latest.outputs.new == 'true'
+
+      - name: build NFRp
+        if: steps.latest.outputs.new == 'true'
+        run: cargo build --release --workspace
+        timeout-minutes: 30
+
+      # 差分台自己会因为「有未登记差异」而返回 1 —— 那正是本工作流要报告的结论，
+      # 所以这里 continue-on-error，把结果交给下面的 issue 步骤。
+      - name: run differential harness
+        id: diff
+        if: steps.latest.outputs.new == 'true'
+        continue-on-error: true
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -o pipefail
+          python3 scripts/upstream_diff.py \
+            --bin-dir target/release \
+            --official-version "${{ steps.latest.outputs.latest }}" \
+            --json upstream-diff.json 2>&1 | tee upstream-diff.log
+
+      - name: summarize
+        if: steps.latest.outputs.new == 'true'
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("upstream-diff.json")
+          if not p.exists():
+              body = "差分台没有产出报告（构建或下载失败），见 workflow 日志。"
+          else:
+              r = json.loads(p.read_text(encoding="utf-8"))
+              s = r["summary"]
+              lines = [
+                  f"- 官方版本：{r['official']['version']}",
+                  f"- pass {s['pass']} / known {s['known']} / diff {s['diff']} / fail {s['fail']}",
+                  "",
+              ]
+              for c in r["cases"]:
+                  if c["status"] in ("diff", "fail"):
+                      lines.append(f"- `{c['kind']}/{c['case']}` **{c['status']}** — {c['detail']}")
+              body = "\n".join(lines)
+          pathlib.Path("summary.md").write_text(body, encoding="utf-8")
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.latest.outputs.new == 'true'
+        with:
+          name: upstream-diff-${{ steps.latest.outputs.latest }}
+          path: |
+            upstream-diff.json
+            upstream-diff.log
+          if-no-files-found: warn
+
+      - name: open or update issue
+        if: steps.latest.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST: ${{ steps.latest.outputs.latest }}
+          PINNED: ${{ steps.latest.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          title="upstream: 官方 frp ${LATEST} 兼容性差分"
+          # 同版本只保留一个 issue：已存在就追加一条评论，不重复开。
+          existing=$(gh issue list --state open --search "$title in:title" --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
+          {
+            echo "钉住的版本：\`${PINNED}\` → 最新：\`${LATEST}\`"
+            echo ""
+            cat summary.md
+            echo ""
+            echo "完整报告见 workflow artifact \`upstream-diff-${LATEST}\`。"
+            echo ""
+            echo "处理完差异后，把 \`scripts/upstream-version.txt\` 改成 \`${LATEST}\` 并关闭本 issue。"
+          } > body.md
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file body.md
+            echo "已追加到 issue #$existing"
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi

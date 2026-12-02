@@ -39,6 +39,12 @@ jobs:
       - name: cargo clippy (含测试代码)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # 裁剪构建：vnet / ssh_gateway / kcp / pprof 全关时也必须编得过。
+      # 发布产物用的是默认全开，所以这一步只保证"想裁的人裁得掉"，
+      # 同时防止有人在默认路径里偷偷硬依赖某个可选模块。
+      - name: cargo check (裁剪构建 /no-default-features)
+        run: cargo check --workspace --no-default-features
+
       # 文档生成物漂移检查。
       #
       # NLink 页面的正文同时在三个地方出现：中文内容源 `docs/nlink.md`、
@@ -229,6 +235,20 @@ jobs:
         run: python3 scripts/e2e_interop_reverse.py --bin-dir target/release
         timeout-minutes: 10
 
+      # 上游差分台：CLI / 配置语料库 / 日志事件 / 双向互通 + 数据面。
+      # 与上面的单方向冒烟不同，它把「与官方一致」量化成一份 JSON 报告，
+      # 未登记的差异直接红灯（已登记的差异与理由在
+      # scripts/upstream-diff-whitelist.json 里逐条写着）。
+      - name: upstream differential (official frp 0.71.0)
+        run: python3 scripts/upstream_diff.py --bin-dir target/release
+        timeout-minutes: 15
+
+      # 混沌：服务端被强杀后重启、客户端被杀后重启、传输中 RST。
+      # 这三条路径单测覆盖不到（单测里的"断开"都是优雅关闭）。
+      - name: chaos (abrupt kill / restart)
+        run: python3 scripts/e2e_chaos.py --bin-dir target/release
+        timeout-minutes: 10
+
       - name: check --gen-config works and produced config reloads
         run: |
           ./target/release/nfrp-server --gen-config /tmp/frps.toml
@@ -256,6 +276,46 @@ jobs:
       - name: cargo build --workspace
         run: cargo build --workspace
         timeout-minutes: 25
+
+  # ---------------------------------------------------------------
+  # Miri：未定义行为（UB）门。
+  #
+  # 为什么只跑三个纯逻辑模块：Miri 不能解释系统调用，tokio / 网络 / 时钟
+  # 相关测试在它下面只会报"unsupported operation"。挑的这三块恰好是
+  # **直接读对端字节**的地方（线协议编解码、PROXY protocol、CIDR 匹配），
+  # 越界读 / 悬垂引用在这里最值得被抓到。
+  #
+  # 用 --lib 只跑单元测试，且按模块过滤，避免把 1000+ 个用真 socket 的
+  # 测试拖进来（那既跑不完，也没有意义）。
+  # ---------------------------------------------------------------
+  miri:
+    name: miri (nightly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # nightly
+        with:
+          toolchain: nightly
+          components: miri
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: miri
+      - name: cargo miri setup
+        run: cargo miri setup
+        timeout-minutes: 20
+      - name: miri (protocol / proxy_protocol / security)
+        env:
+          # security 里有一条用例会读 SystemTime::now（token 过期判断）。
+          # Miri 默认隔离时钟，会直接判成"unsupported operation"。
+          # 关掉隔离是官方推荐做法；这不影响 UB 检测本身。
+          MIRIFLAGS: -Zmiri-disable-isolation
+        run: |
+          set -euo pipefail
+          for filter in protocol:: proxy_protocol:: security::tests::cidr; do
+            echo "== $filter =="
+            cargo miri test -p nfrp-common --lib -- "$filter"
+          done
+        timeout-minutes: 40
 
   # ---------------------------------------------------------------
   # fuzz 冒烟：4 个 target 各跑固定时长。崩溃/超时即红，产物作为 artifact。
@@ -291,7 +351,7 @@ jobs:
         working-directory: fuzz
         run: |
           set -euo pipefail
-          for t in config_toml http_head frp_v1_frame frp_v2_frame; do
+          for t in config_toml http_head frp_v1_frame frp_v2_frame cidr proxy_protocol; do
             echo "== $t =="
             cargo fuzz run "$t" -- -max_total_time=60 -rss_limit_mb=4096
           done

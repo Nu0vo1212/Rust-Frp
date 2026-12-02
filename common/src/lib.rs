@@ -103,6 +103,8 @@ pub mod net_proxy;
 pub mod nlink;
 pub mod p2p;
 pub mod plugin;
+// profiling 端点：模块本身永远编译（未启用/不支持的平台返回 501），
+// 只有真正采集时才需要 `pprof` 依赖。
 pub mod pprof_http;
 pub mod protocol;
 pub mod proxy_protocol;
@@ -111,6 +113,8 @@ pub mod stun;
 pub mod throttle;
 pub mod transport;
 pub mod util;
+// VirtualNet 只有开了 feature 才编；关掉后服务端/客户端会明确拒绝 vnet 配置。
+#[cfg(feature = "vnet")]
 pub mod vnet;
 pub mod ws;
 

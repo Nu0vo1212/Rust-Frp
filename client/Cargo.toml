@@ -16,6 +16,13 @@ categories = ["network-programming"]
 name = "nfrp-client"
 path = "src/main.rs"
 
+[features]
+# 可选数据面能力，默认全开 —— 发布产物的代码路径与行为跟以前完全一致。
+default = ["vnet", "kcp", "pprof"]
+vnet = ["nfrp-common/vnet"]
+kcp = ["nfrp-common/kcp"]
+pprof = ["nfrp-common/pprof"]
+
 [dependencies]
 portable-atomic = { workspace = true }
 nfrp-common = { workspace = true }

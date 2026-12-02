@@ -1,0 +1,22 @@
+[Unit]
+Description=NFrp client (frp-compatible tunnel client)
+Documentation=https://nu0vo1212.github.io/Rust-Frp/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/nfrp-client -c /etc/nfrp/frpc.toml
+Restart=on-failure
+RestartSec=5s
+# 客户端要给每个本地服务建连接，fd 上限同样放宽
+LimitNOFILE=1048576
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+# 客户端要访问本机上的其它服务（localIP/localPort），不能开 ProtectSystem=strict
+# 之外更严的文件系统限制；需要读证书时把路径加进来：
+# ReadOnlyPaths=/etc/ssl/certs
+
+[Install]
+WantedBy=multi-user.target

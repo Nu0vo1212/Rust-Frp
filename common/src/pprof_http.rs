@@ -25,6 +25,7 @@
 //!   `go tool pprof` / `pprof` / `flamegraph` 都能读。
 
 #[cfg(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -32,6 +33,7 @@
 use std::{sync::Mutex, time::Duration};
 
 #[cfg(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -42,6 +44,7 @@ use anyhow::Result;
 // `prost-codec` 时把它 re-export 到 crate 根。Windows 上 pprof 依赖不编译，
 // 因此这个 import 也必须跟着 `cfg(unix)`。
 #[cfg(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -54,6 +57,7 @@ use pprof::protos::Message as _;
 /// 关掉再开，结果是两个 profile 都不完整。这里用 `try_lock` 而不是排队：
 /// 面板并发上限 128，若允许排队，128 个请求各等 60 秒会长期占满闸门。
 #[cfg(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -66,6 +70,7 @@ const DEFAULT_SECS: u64 = 10;
 const MAX_SECS: u64 = 60;
 /// 采样频率（Hz）。99 是 Linux perf 常用的值，避开与 `HZ=100` 的整数倍共振。
 #[cfg(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -87,6 +92,7 @@ pub fn parse_seconds(query: &str) -> u64 {
 /// 这是**阻塞**调用（`pprof` 的 guard 在 drop 时才结束采样），
 /// 调用方应当把它放到 `spawn_blocking` 里，别卡住 async 执行器。
 #[cfg(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -127,13 +133,15 @@ pub fn capture_cpu_profile(seconds: u64) -> Result<Vec<u8>> {
 /// 官方 frps 的 pprofEnable 在 Windows 上依赖 Go runtime，Rust 侧没有
 /// 等价实现；这与 README 里其他平台限制同一口径。
 #[cfg(not(all(
+    feature = "pprof",
     unix,
     not(target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
 pub fn capture_cpu_profile(_seconds: u64) -> Result<Vec<u8>> {
     anyhow::bail!(
-        "pprof CPU profiling is only supported on 64-bit Unix (linux/macos x86_64/aarch64)"
+        "pprof CPU profiling is only supported on 64-bit Unix (linux/macos x86_64/aarch64) \
+         and requires the `pprof` feature"
     )
 }
 

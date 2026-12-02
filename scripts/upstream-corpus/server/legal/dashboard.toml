@@ -1,0 +1,6 @@
+bindPort = 7000
+
+webServer.addr = "127.0.0.1"
+webServer.port = 7500
+webServer.user = "admin"
+webServer.password = "corpus-password"

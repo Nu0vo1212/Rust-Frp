@@ -45,22 +45,26 @@ jobs:
             target: x86_64-pc-windows-msvc
             asset: nfrp-windows-amd64.zip
             platform: windows-amd64
+            ipk_arch: ""
           - name: linux-amd64
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             asset: nfrp-linux-amd64.tar.gz
             platform: linux-amd64
+            ipk_arch: x86_64
           - name: linux-arm64
             os: ubuntu-latest
             target: aarch64-unknown-linux-musl
             asset: nfrp-linux-arm64.tar.gz
             platform: linux-arm64
+            ipk_arch: aarch64_cortex-a53
           # OpenWrt arm_cortex-a*_vfp（linux-arm-hf）。cross 镜像自带 musl-gcc。
           - name: linux-arm-hf
             os: ubuntu-latest
             target: armv7-unknown-linux-musleabihf
             asset: nfrp-linux-arm-hf.tar.gz
             platform: linux-arm-hf
+            ipk_arch: arm_cortex-a7_neon-vfpv4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
@@ -105,11 +109,28 @@ jobs:
             --out .
           test -f "${{ matrix.asset }}" || { echo "没有产出 ${{ matrix.asset }}"; exit 1; }
 
+      # OpenWrt ipk：把同一份构建产物打成 opkg 能直接装的包（含 procd 脚本与
+      # UCI 配置）。架构名必须用 OpenWrt 的叫法，不能写 linux-arm64 这种。
+      - name: build ipk (OpenWrt)
+        if: runner.os == 'Linux' && matrix.ipk_arch != ''
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          PY=python3
+          command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" scripts/build_ipk.py \
+            --bin-dir target/${{ matrix.target }}/release \
+            --arch ${{ matrix.ipk_arch }} \
+            --out .
+          ls -l ./*.ipk
+
       - name: upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
-          path: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            *.ipk
           if-no-files-found: error
 
   # OpenWrt MIPS 两个目标（24kc）单独构建：Tier 3 + nightly build-std +
@@ -127,6 +148,7 @@ jobs:
             target: mipsel-unknown-linux-musl
             platform: linux-mipsle
             asset: nfrp-linux-mipsle.tar.gz
+            ipk_arch: mipsel_24kc
             sdk_url: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt76x8/openwrt-sdk-23.05.5-ramips-mt76x8_gcc-12.3.0_musl.Linux-x86_64.tar.xz
             sdk_sha: d3fc656e5ecc5099f16379860582c22fd57b9e03a81521b17c9ad31034cde1c0
             gcc_prefix: mipsel-openwrt-linux-musl
@@ -134,6 +156,7 @@ jobs:
             target: mips-unknown-linux-musl
             platform: linux-mips
             asset: nfrp-linux-mips.tar.gz
+            ipk_arch: mips_24kc
             sdk_url: https://downloads.openwrt.org/releases/23.05.5/targets/ath79/generic/openwrt-sdk-23.05.5-ath79-generic_gcc-12.3.0_musl.Linux-x86_64.tar.xz
             sdk_sha: dc2ffaf036929630e3de601be2006829d57ed30d018ed4e9e71496bd75d9cbb6
             gcc_prefix: mips-openwrt-linux-musl
@@ -193,10 +216,24 @@ jobs:
             --out .
           test -f "${{ matrix.asset }}" || { echo "没有产出 ${{ matrix.asset }}"; exit 1; }
 
+      - name: build ipk (OpenWrt)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          PY=python3
+          command -v python3 >/dev/null 2>&1 || PY=python
+          "$PY" scripts/build_ipk.py \
+            --bin-dir target/${{ matrix.target }}/release \
+            --arch ${{ matrix.ipk_arch }} \
+            --out .
+          ls -l ./*.ipk
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.name }}
-          path: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            *.ipk
           if-no-files-found: warn
 
   # Android 交付物：aarch64（真机）+ x86_64（模拟器）两套，打包成
@@ -253,6 +290,21 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # SBOM：依赖清单（CycloneDX）。必须在算 SHA256SUMS **之前**生成，
+      # 这样清单本身也进校验和、也被 cosign 签。
+      # cargo metadata 需要 registry 索引，这里装一份标准工具链即可。
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - name: generate SBOM (CycloneDX)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 scripts/gen_sbom.py --out-dir out
+
+      # 可复现性：同一批文件打两次包必须得到同样的 sha256。
+      # 这一条挡住"打包时把当前时间 / 绝对路径写进归档"这类退化。
+      - name: packaging is reproducible
+        run: python3 scripts/check_reproducible.py
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
@@ -260,7 +312,7 @@ jobs:
       - name: flatten artifacts
         run: |
           mkdir -p out
-          find dist -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp {} out/ \;
+          find dist -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.ipk' \) -exec cp {} out/ \;
           ls -l out
 
       - name: generate SHA256SUMS
@@ -330,6 +382,7 @@ jobs:
           path: |
             out/SHA256SUMS
             out/*.bundle
+            out/*.cdx.json
 
   release:
     name: github release

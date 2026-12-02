@@ -1,0 +1,4 @@
+bindPort = 7000
+vhostHTTPPort = 8080
+vhostHTTPSPort = 8443
+subDomainHost = "example.com"

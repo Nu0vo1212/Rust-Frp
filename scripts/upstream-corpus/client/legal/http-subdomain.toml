@@ -1,0 +1,16 @@
+serverAddr = "127.0.0.1"
+serverPort = 7000
+
+[[proxies]]
+name = "corpus-http"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 6002
+subdomain = "corpus"
+
+[[proxies]]
+name = "corpus-http-domain"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 6003
+customDomains = ["a.example.com", "b.example.com"]

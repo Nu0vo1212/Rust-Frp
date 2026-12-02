@@ -1,4 +1,4 @@
-' NFRp 开机自启包装（Windows）
+' NFrp 开机自启包装（Windows）
 '
 ' 用法：把本文件与 frpc.exe、frpc.toml 放在同一目录，用「任务计划程序」或
 ' 「启动」文件夹调用：

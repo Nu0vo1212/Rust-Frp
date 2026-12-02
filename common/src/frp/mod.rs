@@ -74,6 +74,8 @@
 
 pub mod conn;
 pub mod crypto;
+// KCP 传输（transport.protocol = "kcp"）随 feature 裁剪
+#[cfg(feature = "kcp")]
 pub mod kcp;
 pub mod msg;
 pub mod mux;

@@ -15,8 +15,18 @@ categories = ["network-programming"]
 [features]
 # NLink v1 扩展层。默认开启；`--no-default-features` 关掉后
 # `Login` / `LoginResp` 里不会出现扩展字段，报文与 0.6.x 逐字节一致（零开销）。
-default = ["nlink"]
+#
+# 另外三个开关用于**裁剪可选数据面能力**。默认全开 —— 因此默认构建出来的
+# 代码路径与 0.7.10 完全一致（发布产物不受影响），关掉只是为了给
+# "只要 tcp/http、不要 vnet/kcp/pprof" 的部署减体积和攻击面。
+default = ["nlink", "vnet", "kcp", "pprof"]
 nlink = []
+# VirtualNet（TUN 设备上的虚拟网络）
+vnet = []
+# KCP 传输（`transport.protocol = "kcp"`）
+kcp = []
+# CPU profiling 端点（官方 pprofEnable）
+pprof = ["dep:pprof"]
 
 [dependencies]
 portable-atomic = { workspace = true }
@@ -65,4 +75,9 @@ tracing-subscriber = { workspace = true }
 # 条件必须与 common/src/pprof_http.rs 里的 cfg 完全一致。
 # Windows / Android / 32 位 ARM / MIPS 上 pprof_http 返回明确的 501，
 # 而不是让整个 crate 编译失败。
-pprof = { workspace = true }
+pprof = { workspace = true, optional = true }
+
+[dev-dependencies]
+# 属性测试：让 proptest 去撞"想不到的输入"，与表驱动单测互补。
+# 只在测试目标里编译，不进发布产物，也不影响 MSRV（MSRV 门只 build 不 test）。
+proptest = "1"

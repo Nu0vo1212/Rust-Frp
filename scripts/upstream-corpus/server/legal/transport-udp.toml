@@ -1,0 +1,8 @@
+bindPort = 7000
+kcpBindPort = 7001
+quicBindPort = 7002
+
+transport.maxPoolCount = 8
+transport.tcpMux = true
+transport.tcpMuxKeepaliveInterval = 30
+transport.heartbeatTimeout = 90

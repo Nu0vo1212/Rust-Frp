@@ -10,7 +10,9 @@ use crate::error::Result;
 
 use super::client::ClientConfig;
 use super::server::ServerConfig;
-use super::validate::{reject_structured_proxy, reject_unimplemented_types};
+use super::validate::{
+    reject_duplicate_names, reject_structured_proxy, reject_unimplemented_types,
+};
 
 /// 配置文件默认路径：当前工作目录下的 `file_name`。
 ///
@@ -218,6 +220,11 @@ pub fn parse_client(raw: &str) -> Result<ClientConfig> {
     for p in &cfg.proxies {
         reject_structured_proxy(p)?;
     }
+    // ③′ 名字必须唯一：官方 frpc 在加载阶段就回
+    //    `proxy name [x] is duplicated`。本项目原先只在 includes 合并后检查，
+    //    单文件内重名要到运行时才炸，`frpc verify` 却回"配置校验通过" ——
+    //    又一个假绿灯（上游差分台的配置语料库就是这么发现的）。
+    reject_duplicate_names(&cfg)?;
     // 逐条把"官方有、NFrp 没实现"的字段名打到日志上（见 UNSUPPORTED_CLIENT_FIELDS）。
     // 这里只是**采集**，打日志交给调用方（库层不该直接往 stdout 写）。
     cfg.unsupported_fields.sort();

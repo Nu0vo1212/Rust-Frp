@@ -1,0 +1,16 @@
+serverAddr = "127.0.0.1"
+serverPort = 7000
+
+[[proxies]]
+name = "corpus-dup"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 6000
+remotePort = 6001
+
+[[proxies]]
+name = "corpus-dup"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 6002
+remotePort = 6003

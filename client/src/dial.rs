@@ -8,12 +8,16 @@
 //! 不变量：拨号超时与 keepalive 语义必须与官方 frpc 一致（`0` = 关闭该超时 /
 //! 不打开 keepalive）；日志里的代理地址必须经 `redact_proxy` 脱敏。
 
-use std::{sync::Arc, time::Duration};
+#[cfg(feature = "kcp")]
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+#[cfg(feature = "kcp")]
+use nfrp_common::frp;
 use nfrp_common::{
     config::{is_kcp, ClientConfig},
-    frp::{self, stream::BoxStream, tls},
+    frp::{stream::BoxStream, tls},
     util, ws,
 };
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
@@ -157,7 +161,16 @@ fn redact_proxy(url: &str) -> String {
 pub(crate) async fn raw_connect(cfg: &ClientConfig) -> Result<BoxStream> {
     // KCP 是另一条路：裸 UDP 上的可靠传输，TLS / WebSocket 那几层跟它没关系
     if is_kcp(&cfg.transport_protocol) {
-        return kcp_connect(cfg).await;
+        #[cfg(feature = "kcp")]
+        {
+            return kcp_connect(cfg).await;
+        }
+        // 没编 kcp 时必须明确报错：静默回落到 TCP 会让"我明明配了 kcp"
+        // 变成一个永远查不出来的谜。
+        #[cfg(not(feature = "kcp"))]
+        {
+            anyhow::bail!("本产物未编译 KCP 传输支持（kcp feature），请改用 tcp / websocket");
+        }
     }
     let server = format!("{}:{}", cfg.server_addr, cfg.server_port);
     // 配了 `dnsServer` 就用它解析服务端域名；
@@ -313,6 +326,7 @@ pub(crate) async fn raw_connect(cfg: &ClientConfig) -> Result<BoxStream> {
 ///
 /// 服务端要开 `kcp_bind_port`，客户端把 `transport.protocol` 设成 `kcp` 即可；
 /// 上层照旧套 yamux（`tcp_mux`），所以控制连接和工作连接共用这一条 KCP 会话。
+#[cfg(feature = "kcp")]
 async fn kcp_connect(cfg: &ClientConfig) -> Result<BoxStream> {
     let server = format!("{}:{}", cfg.server_addr, cfg.server_port);
     let addr = util::resolve_addr(&server)

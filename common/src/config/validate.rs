@@ -48,6 +48,33 @@ fn reject_bad_proxy(p: &ProxyConfig) -> Result<()> {
     reject_structured_proxy(p)
 }
 
+/// 解析路径的**名字唯一性**检查（代理 + 访客）。
+///
+/// 官方 frpc 在加载阶段就回 `proxy name [x] is duplicated`。本项目原先只在
+/// `includes` 合并后检查重名，单文件内重名要到运行时才炸 —— 而 `frpc verify`
+/// 会回"配置校验通过"。上游差分台的配置语料库把这条差异暴露了出来。
+pub(super) fn reject_duplicate_names(cfg: &ClientConfig) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for p in &cfg.proxies {
+        if !seen.insert(p.name.as_str()) {
+            return Err(crate::error::Error::Protocol(format!(
+                "代理名 [{}] 重复",
+                p.name
+            )));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for v in &cfg.visitors {
+        if !seen.insert(v.name.as_str()) {
+            return Err(crate::error::Error::Protocol(format!(
+                "访客名 [{}] 重复",
+                v.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 解析路径的**解码类**检查（未知代理 / 访客 / 插件类型）。
 pub(super) fn reject_unimplemented_types(cfg: &ClientConfig) -> Result<()> {
     for p in &cfg.proxies {

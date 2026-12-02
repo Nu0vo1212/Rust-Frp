@@ -54,12 +54,11 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context as _, Result};
+#[cfg(feature = "kcp")]
+use nfrp_common::frp::kcp::{self, KcpStream};
 use nfrp_common::{
     config::{ClientConfig, ProxyConfig},
-    frp::{
-        kcp::{self, KcpStream},
-        msg::{constant_time_eq, NatHoleClient, NatHoleResp, NatHoleVisitor},
-    },
+    frp::msg::{constant_time_eq, NatHoleClient, NatHoleResp, NatHoleVisitor},
     p2p::{self, Packet, Role, Transport, SERVER_NAME},
 };
 use quinn::{Connection, Endpoint, EndpointConfig, RecvStream, SendStream, TokioRuntime};
@@ -96,6 +95,7 @@ const PREDICT_SAMPLES: usize = 3;
 /// 多个候选端口之间发起握手的错峰间隔。
 const CANDIDATE_STAGGER: Duration = Duration::from_millis(60);
 /// KCP 模式下先发几轮裸打洞包再开始握手（等价于 QUIC 的持续打洞）。
+#[cfg(feature = "kcp")]
 const KCP_PUNCH_ROUNDS: u32 = 6;
 
 // ---------------------------------------------------------------------------
@@ -133,10 +133,17 @@ pub async fn connect_as_visitor(
             s
         }
         Transport::Kcp => {
-            let sock = UdpSocket::from_std(raw).context("包装 KCP socket 失败")?;
-            let mut s = P2PStream::Kcp(kcp_connect_any(sock, &rd.candidates, sid).await?);
-            greet_client(&mut s, sid, secret_key).await?;
-            s
+            #[cfg(feature = "kcp")]
+            {
+                let sock = UdpSocket::from_std(raw).context("包装 KCP socket 失败")?;
+                let mut s = P2PStream::Kcp(kcp_connect_any(sock, &rd.candidates, sid).await?);
+                greet_client(&mut s, sid, secret_key).await?;
+                s
+            }
+            #[cfg(not(feature = "kcp"))]
+            {
+                bail!("本产物未编译 KCP 传输支持（kcp feature）")
+            }
         }
     };
     info!(peer = ?rd.addrs, %sid, transport = ?rd.transport, "xtcp P2P 直连已建立（数据不再经过服务端）");
@@ -194,11 +201,18 @@ pub async fn accept_as_provider(
             s
         }
         Transport::Kcp => {
-            let sock = UdpSocket::from_std(raw).context("包装 KCP socket 失败")?;
-            let s = kcp_accept(sock, &rd.candidates, expect_ip, sid, PUNCH_TIMEOUT).await?;
-            let mut s = P2PStream::Kcp(s);
-            greet_server(&mut s, sid, secret_key).await?;
-            s
+            #[cfg(feature = "kcp")]
+            {
+                let sock = UdpSocket::from_std(raw).context("包装 KCP socket 失败")?;
+                let s = kcp_accept(sock, &rd.candidates, expect_ip, sid, PUNCH_TIMEOUT).await?;
+                let mut s = P2PStream::Kcp(s);
+                greet_server(&mut s, sid, secret_key).await?;
+                s
+            }
+            #[cfg(not(feature = "kcp"))]
+            {
+                bail!("本产物未编译 KCP 传输支持（kcp feature）")
+            }
         }
     };
     info!(peer = ?rd.addrs, %sid, transport = ?rd.transport, "xtcp P2P 直连已建立（provider 侧）");
@@ -665,6 +679,7 @@ async fn quic_accept(
 // ---------------------------------------------------------------------------
 
 /// KCP 侧 visitor：先打几轮洞，再向每个候选端口建 KCP 会话，口令对上就算成功。
+#[cfg(feature = "kcp")]
 async fn kcp_connect_any(
     sock: UdpSocket,
     candidates: &[SocketAddr],
@@ -691,6 +706,7 @@ async fn kcp_connect_any(
 }
 
 /// KCP 侧 provider：边打洞边等第一个数据报，从中认出 visitor。
+#[cfg(feature = "kcp")]
 async fn kcp_accept(
     sock: UdpSocket,
     candidates: &[SocketAddr],
@@ -953,6 +969,8 @@ impl AsyncWrite for QuicStream {
 /// 这样上层可以直接把它丢给 `relay_between`，不必关心底下跑的是什么。
 pub enum P2PStream {
     Quic(QuicStream),
+    /// KCP 通道（`kcp` feature 关掉时该变体不存在）
+    #[cfg(feature = "kcp")]
     Kcp(KcpStream),
 }
 
@@ -964,6 +982,7 @@ impl AsyncRead for P2PStream {
     ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Quic(s) => Pin::new(s).poll_read(cx, buf),
+            #[cfg(feature = "kcp")]
             Self::Kcp(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
@@ -977,6 +996,7 @@ impl AsyncWrite for P2PStream {
     ) -> Poll<std::io::Result<usize>> {
         match self.get_mut() {
             Self::Quic(s) => Pin::new(s).poll_write(cx, buf),
+            #[cfg(feature = "kcp")]
             Self::Kcp(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
@@ -984,6 +1004,7 @@ impl AsyncWrite for P2PStream {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Quic(s) => Pin::new(s).poll_flush(cx),
+            #[cfg(feature = "kcp")]
             Self::Kcp(s) => Pin::new(s).poll_flush(cx),
         }
     }
@@ -991,6 +1012,7 @@ impl AsyncWrite for P2PStream {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Quic(s) => Pin::new(s).poll_shutdown(cx),
+            #[cfg(feature = "kcp")]
             Self::Kcp(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
@@ -1253,6 +1275,7 @@ mod tests {
     }
 
     /// 同一条链路换成 KCP：验证"弱网备选通道"这条路径也是通的。
+    #[cfg(feature = "kcp")]
     #[tokio::test]
     async fn full_p2p_over_rendezvous_with_kcp() {
         let rd = UdpSocket::bind("127.0.0.1:0").await.unwrap();

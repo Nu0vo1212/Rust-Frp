@@ -11,7 +11,7 @@
 <!-- /lang-switch -->
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.10-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.11-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-frp%20v1%20%2F%20v2-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License">
@@ -261,7 +261,7 @@ wire format は 0.6.x とバイト単位で同一になります。
 
 ### エンジニアリング品質
 
-自動テスト 1014 件を通過。実際の QUIC スタックのハンドシェイク、エンドツーエンド
+自動テスト 1025 件を通過。実際の QUIC スタックのハンドシェイク、エンドツーエンド
 統合、公式 frpc/frps から取得した暗号文に対する復号回帰を含みます。
 `cargo audit` の検出はゼロ。リリース成果物には `SHA256SUMS` と Ed25519 署名を
 添付しています。リポジトリには再現可能な `cargo-fuzz` target が 4 つ
@@ -463,7 +463,7 @@ wire magic とバージョン文字列、パッケージ内の `frps` / `frpc` �
 ```bash
 cargo fmt --all -- --check                              # フォーマット
 cargo clippy --workspace --all-targets -- -D warnings   # 静的解析、警告 0
-cargo test --workspace                                  # 1014 通過 / 0 失敗 / 13 ignored（Windows）/ 10（Linux）
+cargo test --workspace                                  # 1025 通過 / 0 失敗 / 13 ignored（Windows）/ 10（Linux）
 ```
 
 ignored の件数はプラットフォームで異なります。Windows は 13 件（管理者権限と

@@ -24,10 +24,14 @@ pub mod pool;
 pub mod registry;
 pub mod reload;
 pub mod serve;
+// SSH 隧道网关（官方 [sshTunnelGateway]）随 feature 裁剪
+#[cfg(feature = "ssh_gateway")]
 pub mod ssh_gateway;
 pub mod udp_proxy;
 pub mod vhost;
 pub mod visitor;
+// VirtualNet 随 feature 裁剪
+#[cfg(feature = "vnet")]
 pub mod vnet;
 
 pub use pool::{ClientState, CtrlCmd};

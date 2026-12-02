@@ -34,6 +34,7 @@ RFC 8032 §7.1 的官方测试向量做了校验，确保和 OpenSSL / libsodium
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -68,6 +69,7 @@ DOCS = ["frps.toml", "frpc.toml", "LICENSE", "NOTICE", "frpc-autostart.vbs"]
 # 用整棵目录复制（保留 openwrt/etc/... 层级），安装器单独放包根。
 OPENWRT_DIR = ROOT / "openwrt"
 OPENWRT_INSTALLER = ROOT / "scripts" / "install-openwrt.sh"
+SYSTEMD_DIR = ROOT / "packaging" / "systemd"
 # 校验值文件名（Release 里就把这个贴出去）
 SUMS_NAME = "SHA256SUMS.txt"
 SIG_NAME = f"{SUMS_NAME}.sig"
@@ -576,6 +578,15 @@ def collect(
                 (dest / "install-openwrt.sh").chmod(0o755)
                 files.append(dest / "install-openwrt.sh")
 
+        # systemd 单元：只给 Linux 包附。保留 packaging/systemd/ 的层级，
+        # 用户直接 `cp packaging/systemd/*.service /etc/systemd/system/` 即可。
+        if not platform.startswith("windows") and SYSTEMD_DIR.is_dir():
+            for src_file in sorted(SYSTEMD_DIR.glob("*.service")):
+                rel = Path("packaging") / "systemd" / src_file.name
+                (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dest / rel)
+                files.append(dest / rel)
+
         staged[platform] = files
         log(f"已暂存 {platform}：{len(files)} 个文件")
     return staged, origins
@@ -594,7 +605,7 @@ def _arcname(f: Path) -> str:
     parts = f.parts
     # 只有 assets/ 与 openwrt/ 保留层级：前者 README 用相对路径引用 logo，
     # 后者安装器按 openwrt/etc/init.d/... 的相对路径找 procd 脚本与示例配置。
-    for anchor in ("assets", "openwrt"):
+    for anchor in ("assets", "openwrt", "packaging"):
         if anchor in parts:
             # 从后往前找最后一个 anchor 段，取它及其之后的部分
             i = len(parts) - 1 - parts[::-1].index(anchor)
@@ -616,15 +627,21 @@ def make_zip(files: list[Path], out_path: Path) -> None:
 
 
 def make_tar(files: list[Path], out_path: Path) -> None:
-    with tarfile.open(out_path, "w:gz") as t:
-        for f in files:
-            ti = t.gettarinfo(str(f), arcname=_arcname(f))
-            ti.mode = 0o755 if f.stem in ("frps", "frpc") else 0o644
-            ti.mtime = 0  # 同上：可复现
-            ti.uid = ti.gid = 0
-            ti.uname = ti.gname = "root"
-            with open(f, "rb") as fh:
-                t.addfile(ti, fh)
+    # ★ 不能直接用 `tarfile.open(mode="w:gz")`：它会让 gzip 头里写入**当前时间**，
+    #   于是同样的输入每次打包得到不同的 sha256，"可复现"就成了空话。
+    #   这里自己套一层 GzipFile 并把 mtime 固定为 0（filename 也清空，
+    #   否则 gzip 头会带上输出目录名 —— 换台机器/换个目录就又不一样了）。
+    with open(out_path, "wb") as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
+            with tarfile.open(fileobj=gz, mode="w") as t:
+                for f in files:
+                    ti = t.gettarinfo(str(f), arcname=_arcname(f))
+                    ti.mode = 0o755 if f.stem in ("frps", "frpc") else 0o644
+                    ti.mtime = 0  # 同上：可复现
+                    ti.uid = ti.gid = 0
+                    ti.uname = ti.gname = "root"
+                    with open(f, "rb") as fh:
+                        t.addfile(ti, fh)
     log(f"打包 {out_path.name}")
 
 

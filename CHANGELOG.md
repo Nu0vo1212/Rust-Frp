@@ -7,6 +7,44 @@
 > 因此没有可对齐的旧编号）。每条列出问题、结论与回归测试名；找不到可命名的
 > 测试时写「未标注」，不拿 e2e 名称去冒充单元测试。
 
+## [0.7.11] - 2026-12-02
+
+### Added
+
+- **0.7.11 / 2026-12-02** —— 问题：「与官方 frp 行为一致」此前只靠人工比对和单方向
+  interop 冒烟守，上游每发一版都可能悄悄改掉 CLI 选项、配置报错或握手字段；
+  结论：新增上游差分台 `scripts/upstream_diff.py`，把 CLI / 配置语料库 / 日志事件 /
+  双向 wire+数据面量化成 JSON 报告，未登记的差异直接红灯，已登记的差异逐条写理由在
+  `scripts/upstream-diff-whitelist.json`；回归测试：`scripts/upstream_diff.py`（CI `e2e smoke`）。
+- **0.7.11 / 2026-12-02** —— 问题：配置语料库（22 条合法/非法 TOML）对比官方 0.71.0 时
+  发现**单文件内代理重名**在 `frpc verify` 阶段被放行，官方却报 `proxy name [x] is duplicated`，
+  属于"校验通过但起不来"的假绿灯；结论：在 `parse_client` 阶段补上唯一性检查（代理 + 访客）；
+  回归测试：语料库 `client-duplicate-name`（`scripts/upstream-corpus/`）。
+- **0.7.11 / 2026-12-02** —— 问题：上游发版后没有人会主动去验兼容性；结论：新增
+  `upstream-watch.yml`，每天查 fatedier/frp 最新 Release，有新版就跑差分、上传报告并开/追加
+  issue，版本钉在 `scripts/upstream-version.txt`；回归测试：workflow 自身（手动 dispatch 可验）。
+- **0.7.11 / 2026-12-02** —— 问题：wire 编码、PROXY protocol 解析、CIDR 匹配这三块直接读对端
+  字节，单测只覆盖想得到的分支；结论：补 wire golden（字面量钉住 v1/v2 帧）、proptest 属性测试、
+  Miri 门、混沌 e2e（服务端/客户端强杀重启、传输中 RST）、fuzz 新增 `cidr` / `proxy_protocol`；
+  回归测试：`common/tests/wire_golden.rs`、`common/tests/proptests.rs`、`scripts/e2e_chaos.py`。
+- **0.7.11 / 2026-12-02** —— 问题：发布包只有 SHA256 + cosign，缺依赖清单；打包用的
+  `tarfile.open("w:gz")` 会把当前时间写进 gzip 头，同一份输入每次 sha256 都不同；结论：新增
+  CycloneDX SBOM（`scripts/gen_sbom.py`，serialNumber 由内容派生）并纳入校验和/签名范围，
+  打包时间戳归零（`scripts/check_reproducible.py` 双跑比对，CI 强制）；
+  回归测试：`scripts/check_reproducible.py`。
+- **0.7.11 / 2026-12-02** —— 问题：OpenWrt 只有目录里的示例脚本，没有可安装的包，也没有
+  systemd 单元；结论：新增 `scripts/build_ipk.py`（确定性 ipk：二进制 + procd 脚本 + UCI 配置 +
+  conffiles，自检包内文件与 control 字段），init 脚本支持 `/etc/config/frps|frpc`
+  （`enabled` / `config` / `log_level`，无 UCI 环境时保持原行为），Linux 包内附
+  `packaging/systemd/*.service`；回归测试：`build_ipk.py` 内置自检 + `scripts/e2e_openwrt.py`。
+- **0.7.11 / 2026-12-02** —— 问题：二进制里 vnet / ssh_gateway / kcp / pprof 无法裁剪，
+  "只要 tcp/http" 的部署也得带着这些代码；结论：四者各自成为 cargo feature，**默认全开**
+  （发布产物的代码路径与 0.7.10 完全一致），关掉后配置里开启会在启动/`--check` 阶段明确报错；
+  回归测试：CI `cargo check --workspace --no-default-features`。
+- **0.7.11 / 2026-12-02** —— 问题：品牌名在个别资源里写成 `NFRp`；结论：统一为 `NFrp`
+  （只改展示文案，crate 名 `nfrp-*`、二进制名 `frps`/`frpc`、协议输出不动）；
+  回归测试：未标注（纯文案）。
+
 ## [Unreleased]
 
 ### Docs

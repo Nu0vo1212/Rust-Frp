@@ -87,6 +87,7 @@ pub struct Registry {
     /// xtcp 打洞的牵线中心；未配置 `p2p_port` 时为 None（xtcp 自动退化成中继）。
     p2p: Mutex<Option<Arc<P2PHub>>>,
     /// VirtualNet 的转发中枢；未配置 `vnet_port` 时为 None。
+    #[cfg(feature = "vnet")]
     vnet: Mutex<Option<Arc<crate::vnet::VnetHub>>>,
     limits: ServerLimits,
     /// 安全上下文：认证 / IP 白黑名单 / 角色权限 / 审计日志。
@@ -139,6 +140,7 @@ impl Registry {
             client_limit: Limit::new(limits.max_clients),
             observ: observability::Registry::new(),
             p2p: Mutex::new(None),
+            #[cfg(feature = "vnet")]
             vnet: Mutex::new(None),
             limits,
             // 默认上下文 = 不做认证/不限权限/不审计，行为与引入这套东西之前完全一致
@@ -216,13 +218,28 @@ impl Registry {
     }
 
     /// 挂上 VirtualNet 转发中枢（只有配置了 `vnet_port` 时才调）。
+    #[cfg(feature = "vnet")]
     pub fn attach_vnet(&self, hub: Arc<crate::vnet::VnetHub>) {
         *self.vnet.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub);
     }
 
     /// 取 VirtualNet 中枢；None 表示未启用虚拟网络。
+    #[cfg(feature = "vnet")]
     pub fn vnet(&self) -> Option<Arc<crate::vnet::VnetHub>> {
         self.vnet.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 面板/API 用的布尔视图：`vnet` feature 关掉时恒为 false。
+    /// 调用方（api_v2）不该关心 feature 是否存在。
+    #[cfg(feature = "vnet")]
+    pub fn vnet_enabled(&self) -> bool {
+        self.vnet().is_some()
+    }
+
+    /// 同 [`Self::vnet_enabled`]，未编译 vnet 时的恒定实现。
+    #[cfg(not(feature = "vnet"))]
+    pub fn vnet_enabled(&self) -> bool {
+        false
     }
 
     pub fn attach_vhosts(&self, table: Arc<VhostTable>) {

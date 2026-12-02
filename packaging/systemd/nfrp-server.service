@@ -1,0 +1,27 @@
+[Unit]
+Description=NFrp server (frp-compatible tunnel server)
+Documentation=https://nu0vo1212.github.io/Rust-Frp/
+# 控制端口要在网络就绪后再绑：早绑会在接口还没地址时失败并进入 restart 循环。
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 配置路径与官方 frps 的部署习惯一致；也可以改成 /etc/frp/frps.toml
+ExecStart=/usr/local/bin/nfrp-server -c /etc/nfrp/frps.toml
+Restart=on-failure
+RestartSec=5s
+# 每条隧道会占用若干 fd（控制连接 + 工作连接 + 监听），默认 1024 太小
+LimitNOFILE=1048576
+# 绑定 <1024 端口（如 80/443 的 vhost）时需要这个能力；
+# 只跑 7000 以上的端口可以删掉，删掉更安全。
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+# 日志默认走 stdout（journalctl -u nfrp-server）。
+# 如果配置里写了 log.to = "/var/log/nfrp/frps.log"，把下面这行打开并确保目录存在：
+# ReadWritePaths=/var/log/nfrp
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+serverAddr = "127.0.0.1"
+serverPort = 7000
+
+[[proxies]
+name = "corpus-tcp"
+type = "tcp"

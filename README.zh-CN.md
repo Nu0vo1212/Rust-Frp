@@ -11,7 +11,7 @@
 <!-- /lang-switch -->
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.10-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.11-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-frp%20v1%20%2F%20v2-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License">
@@ -234,7 +234,7 @@ quic = true
 
 ### 工程质量
 
-1014 个自动化测试，含真实 QUIC 栈握手、端到端集成、官方抓包密文解密回归；
+1025 个自动化测试，含真实 QUIC 栈握手、端到端集成、官方抓包密文解密回归；
 `cargo audit` 0 命中；发布产物附 `SHA256SUMS` + Ed25519 签名。仓库内有 4 个可复现的
 `cargo-fuzz` target（`config_toml`、`http_head`、`frp_v1_frame`、`frp_v2_frame`），
 CI 每轮每个跑 60 秒，失败时上传崩溃产物。
@@ -397,7 +397,7 @@ NFrp 可运行在官方 frp 的任一侧，双向实测通过：
 ```bash
 cargo fmt --all -- --check                              # 格式
 cargo clippy --workspace --all-targets -- -D warnings   # 静态检查，0 告警
-cargo test --workspace                                  # 1014 通过 / 0 失败 / 13 ignored（Windows）/ 10（Linux）
+cargo test --workspace                                  # 1025 通过 / 0 失败 / 13 ignored（Windows）/ 10（Linux）
 ```
 
 ignored 数按平台不同：Windows 13 条（3 条需要管理员权限与 `wintun.dll` 的

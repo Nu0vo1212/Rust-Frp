@@ -398,7 +398,7 @@ fn status_response(registry: &Registry) -> Response {
         },
         "features": {
             "p2p": registry.p2p().is_some(),
-            "vnet": registry.vnet().is_some(),
+            "vnet": registry.vnet_enabled(),
             "vhost": registry.vhosts().is_some(),
             "audit": registry.audit().is_enabled(),
         },

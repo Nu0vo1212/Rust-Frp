@@ -1,0 +1,16 @@
+serverAddr = "127.0.0.1"
+serverPort = 7000
+
+[[proxies]]
+name = "corpus-stcp"
+type = "stcp"
+localIP = "127.0.0.1"
+localPort = 6004
+secretKey = "corpus-stcp-secret"
+
+[[proxies]]
+name = "corpus-xtcp"
+type = "xtcp"
+localIP = "127.0.0.1"
+localPort = 6005
+secretKey = "corpus-xtcp-secret"

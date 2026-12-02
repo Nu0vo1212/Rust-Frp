@@ -16,6 +16,15 @@ categories = ["network-programming"]
 name = "nfrp-server"
 path = "src/main.rs"
 
+[features]
+# 可选数据面能力，默认全开 —— 发布产物的代码路径与行为跟以前完全一致。
+# 关掉只用于裁剪体积/攻击面（例如只做 tcp/http 转发的服务器不需要 vnet/kcp）。
+default = ["vnet", "ssh_gateway", "kcp", "pprof"]
+vnet = ["nfrp-common/vnet"]
+ssh_gateway = []
+kcp = ["nfrp-common/kcp"]
+pprof = ["nfrp-common/pprof"]
+
 [dependencies]
 portable-atomic = { workspace = true }
 quinn = { workspace = true }

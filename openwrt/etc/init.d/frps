@@ -30,6 +30,29 @@ STOP=10
 
 CONF=/etc/frp/frps.toml
 BIN=/usr/bin/frps
+LOG_LEVEL=
+ENABLED=1
+
+# UCI（/etc/config/frps）
+#   option enabled    '1'                      是否启动
+#   option config     '/etc/frp/frps.toml'      配置文件路径
+#   option log_level  ''                        覆盖日志级别 留空不传
+#
+# 没有 UCI 环境时必须能照常启动 所以先探测 config_load 是否存在
+# （e2e 用 mock procd 直接 source 本脚本 mock 里没有这些函数）
+uci_load() {
+    type config_load >/dev/null 2>&1 || return 0
+    config_load frps || return 0
+    local en
+    config_get_bool en main enabled 1
+    if [ "$en" != "1" ]; then
+        ENABLED=0
+        return 0
+    fi
+    config_get CONF main config "$CONF"
+    config_get LOG_LEVEL main log_level ""
+}
+uci_load
 
 MIN_EPOCH=1577836800
 
@@ -62,6 +85,10 @@ wait_for_clock() {
 }
 
 start_service() {
+    if [ "$ENABLED" != "1" ]; then
+        logger -t frps "UCI 里 enabled=0 不启动"
+        return 0
+    fi
     [ -x "$BIN" ] || {
         logger -t frps "缺少 $BIN 跳过启动"
         return 1
@@ -82,6 +109,7 @@ start_service() {
 
     procd_open_instance
     procd_set_param command "$BIN" -c "$CONF"
+    [ -n "$LOG_LEVEL" ] && procd_append_param command --log-level "$LOG_LEVEL"
     procd_set_param respawn 3600 5 0
     procd_set_param stdout 1
     procd_set_param stderr 1

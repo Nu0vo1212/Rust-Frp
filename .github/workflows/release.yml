@@ -177,6 +177,10 @@ jobs:
           GCC=$(find sdk/staging_dir -type f -name '${{ matrix.gcc_prefix }}-gcc' | head -n1)
           test -n "$GCC" || { echo "SDK 里找不到交叉 gcc"; exit 1; }
           echo "SDK_BIN=$(dirname "$(realpath "$GCC")")" >> "$GITHUB_ENV"
+          # OpenWrt 的 gcc 包装脚本要靠 STAGING_DIR 找目标平台的 libc / crt，
+          # 不设这一项时它只在链接时打一行 warning，然后把产物链成**动态**的，
+          # 于是后面 `file | grep statically linked` 判失败（0.7.11 的 mips 就挂在这）。
+          echo "STAGING_DIR=$PWD/sdk/staging_dir" >> "$GITHUB_ENV"
 
       - name: build --release (-Zbuild-std)
         env:

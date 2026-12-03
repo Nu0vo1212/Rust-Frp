@@ -71,6 +71,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # ★ 不缓存 target/：Linux 三个目标走 `cross`（在容器里编译），如果把
+          #   runner（glibc 2.39）编出来的 host build script 恢复到容器（glibc 更旧）
+          #   里执行，就会报 `weak version GLIBC_2.28/2.29/2.30 not found`
+          #   —— 0.7.11 重建时 linux-arm64 就是这么挂的。依赖下载缓存照旧保留。
+          cache-targets: false
 
       - name: install cross (linux targets)
         if: runner.os == 'Linux'

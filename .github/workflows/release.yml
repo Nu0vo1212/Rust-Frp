@@ -250,6 +250,7 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: |
+          pip install tomli
           PY=python3
           command -v python3 >/dev/null 2>&1 || PY=python
           "$PY" scripts/release.py pack \

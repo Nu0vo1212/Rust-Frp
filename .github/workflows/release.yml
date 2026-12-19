@@ -142,6 +142,13 @@ jobs:
   # OpenWrt MIPS 两个目标（24kc）单独构建：Tier 3 + nightly build-std +
   # OpenWrt SDK 工具链，与路由器 libc 一致。continue-on-error 让它不阻塞
   # 另外几个稳定目标的发布；红了就没有 mips 包，其余照常发。
+  # 相对旧版 CI 的关键同步点（对应本地脚本调通的方案）：
+  #   1) SDK 步骤额外计算并导出 TC_LIB / GCC_EH_DIR（-L 搜索路径基准）。
+  #   2) 新增一步生成 libunwind.a linker-script 别名 -> libgcc_eh.a（INPUT 只写文件名）。
+  #   3) build 步骤 RUSTFLAGS 带 +crt-static / relocation-model=static / 两个 -L。
+  #   4) 编译器自检 + server/client 两个产物都做静态链接校验。
+  # 不要加 --sysroot / -C link-arg=-lgcc_eh / -lunwind —— 都是已验证的弯路。
+
   build-mips:
     name: ${{ matrix.name }} (best effort)
     runs-on: ubuntu-22.04
@@ -182,11 +189,31 @@ jobs:
           tar -xJf sdk.tar.xz -C sdk --strip-components=1
           GCC=$(find sdk/staging_dir -type f -name '${{ matrix.gcc_prefix }}-gcc' | head -n1)
           test -n "$GCC" || { echo "SDK 里找不到交叉 gcc"; exit 1; }
-          echo "SDK_BIN=$(dirname "$(realpath "$GCC")")" >> "$GITHUB_ENV"
-          # OpenWrt 的 gcc 包装脚本要靠 STAGING_DIR 找目标平台的 libc / crt，
-          # 不设这一项时它只在链接时打一行 warning，然后把产物链成**动态**的，
-          # 于是后面 `file | grep statically linked` 判失败（0.7.11 的 mips 就挂在这）。
-          echo "STAGING_DIR=$PWD/sdk/staging_dir" >> "$GITHUB_ENV"
+          GCC="$(realpath "$GCC")"
+          SDK_BIN_DIR="$(dirname "$GCC")"
+          TC_LIB_DIR="$(dirname "$(dirname "$GCC")")/lib"
+          GCC_VER="$("$GCC" -dumpversion)"
+          GCC_EH_DIR="$TC_LIB_DIR/gcc/${{ matrix.gcc_prefix }}/$GCC_VER"
+          {
+            echo "SDK_BIN=$SDK_BIN_DIR"
+            echo "TC_LIB=$TC_LIB_DIR"
+            echo "GCC_VER=$GCC_VER"
+            echo "GCC_EH_DIR=$GCC_EH_DIR"
+            # OpenWrt 的 gcc 包装脚本要靠 STAGING_DIR 找目标平台的 libc / crt，
+            # 不设这一项时它只在链接时打一行 warning，然后把产物链成**动态**的。
+            echo "STAGING_DIR=$PWD/sdk/staging_dir"
+          } >> "$GITHUB_ENV"
+
+      - name: link libunwind -> libgcc_eh (linker script alias)
+        run: |
+          set -euo pipefail
+          test -f "$GCC_EH_DIR/libgcc_eh.a" || { echo "找不到 libgcc_eh.a: $GCC_EH_DIR"; exit 1; }
+          # 清掉历史残留（.a / .so 都清，避免 ld 选错）
+          rm -f "$TC_LIB/libunwind.a" "$TC_LIB/libunwind.so" "$GCC_EH_DIR/libunwind.a" "$GCC_EH_DIR/libunwind.so"
+          # 关键1：别名必须叫 libunwind.a —— 链接行是 -Bstatic，ld 只搜 .a，不搜 .so
+          # 关键2：INPUT 只写文件名 —— 绝对路径会被 ld 按 sysroot 重定位（cannot find ... inside <sysroot>）
+          printf 'INPUT(libgcc_eh.a)\n' > "$TC_LIB/libunwind.a"
+          echo "已生成 $TC_LIB/libunwind.a -> libgcc_eh.a"
 
       - name: build --release (-Zbuild-std)
         env:
@@ -201,24 +228,28 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$SDK_BIN:$PATH"
+          # 编译器自检：能链出空程序才继续（与本地脚本一致）
+          printf 'int main(){return 0;}' | "${{ matrix.gcc_prefix }}-gcc" -x c - -o /tmp/nfrp_cc_probe
+          rm -f /tmp/nfrp_cc_probe
+          # 与本地脚本一致的 RUSTFLAGS：+crt-static / relocation-model=static 保证静态；
+          # 两个 -L 让 ld 找到 crt*.o、libc.a 以及别名 INPUT 指向的 libgcc_eh.a。
+          # 不加 --sysroot、不加 -C link-arg、不加 -lunwind。
+          export RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static -L $TC_LIB -L $GCC_EH_DIR"
           cargo +nightly build --release --workspace \
             -Z build-std=std,panic_abort \
             --target ${{ matrix.target }} \
             -p nfrp-server -p nfrp-client
           D="target/${{ matrix.target }}/release"
-          file "$D/nfrp-server" | grep -Eq 'statically linked|static-pie' \
-            || { echo "不是静态链接"; exit 1; }
+          for b in nfrp-server nfrp-client; do
+            test -f "$D/$b" || { echo "缺少产物 $D/$b"; exit 1; }
+            file "$D/$b" | grep -Eq 'statically linked|static-pie' || { echo "$b 不是静态链接"; exit 1; }
+          done
 
       - name: package (release.py pack)
         shell: bash
-        # ★ Windows runner 的 Python 默认 cp1252 编码 stdout，release.py 的日志是中文，
-        # 打印第一行就 UnicodeEncodeError（2026-11-19 windows-amd64 的实际失败原因）。
-        # 脚本内部已 reconfigure 成 UTF-8，这里再兜一层。
         env:
           PYTHONIOENCODING: utf-8
         run: |
-          # windows-latest 上只有 `python`，Git Bash 里不一定有 `python3`。
-          # 先探测再调用，别让打包步骤因为解释器名字挂掉。
           PY=python3
           command -v python3 >/dev/null 2>&1 || PY=python
           "$PY" scripts/release.py pack \

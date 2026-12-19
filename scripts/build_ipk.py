@@ -37,8 +37,12 @@ import hashlib
 import io
 import sys
 import tarfile
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 

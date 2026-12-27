@@ -707,7 +707,7 @@ pub struct ServerConfig {
 
     /// VirtualNet 虚拟网络（`[vnet]`）。
     #[serde(default)]
-    pub vnet: crate::vnet::VirtualNetConfig,
+    pub vnet: super::VirtualNetConfig,
 
     /// VirtualNet 的监听端口。不配 = 不启用虚拟网络。
     ///

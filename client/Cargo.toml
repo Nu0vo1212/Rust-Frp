@@ -18,7 +18,8 @@ path = "src/main.rs"
 
 [features]
 # 可选数据面能力，默认全开 —— 发布产物的代码路径与行为跟以前完全一致。
-default = ["vnet", "kcp", "pprof"]
+default = ["nlink", "vnet", "kcp", "pprof"]
+nlink = ["nfrp-common/nlink"]
 vnet = ["nfrp-common/vnet"]
 kcp = ["nfrp-common/kcp"]
 pprof = ["nfrp-common/pprof"]

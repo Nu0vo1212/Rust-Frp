@@ -342,13 +342,18 @@ pub struct NewWorkConn {
     pub nlink: Option<String>,
 }
 
-#[cfg(not(feature = "nlink"))]
 impl NewWorkConn {
-    /// 关掉 `nlink` feature 时没有 `nlink` 字段，但调用点仍写
-    /// `nlink: Default::default()`。这里提供一个同名的只读访问器，
-    /// 让"取令牌"的代码不必到处写 `#[cfg]`。
+    /// 只读访问 NLink 零信任身份令牌；关掉 `nlink` feature 时没有 `nlink` 字段，
+    /// 恒返回 `None`，让"取令牌"的代码不必到处写 `#[cfg]`。
     pub fn nlink(&self) -> Option<&str> {
-        None
+        #[cfg(feature = "nlink")]
+        {
+            self.nlink.as_deref()
+        }
+        #[cfg(not(feature = "nlink"))]
+        {
+            None
+        }
     }
 }
 

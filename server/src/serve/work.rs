@@ -90,9 +90,9 @@ pub(super) async fn handle_work(
     // 而且过期就作废。官方 frpc 不会协商这个能力，所以永远走不到这里。
     if client.nlink_has(nfrp_common::nlink::CAP_IDENTITY) {
         let rt = registry.nlink();
-        let token = msg.nlink.clone().unwrap_or_default();
+        let token = msg.nlink().unwrap_or_default();
         if let Err(e) = rt.identity.verify(
-            &token,
+            token,
             &msg.run_id,
             &client.user,
             std::time::SystemTime::now(),

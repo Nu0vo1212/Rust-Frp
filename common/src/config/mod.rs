@@ -19,6 +19,7 @@ mod protocol;
 mod proxy;
 mod server;
 mod validate;
+mod vnet;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,9 @@ pub use self::server::{
     has_dashboard_creds, HttpPluginConfig, ServerConfig, SshTunnelGatewayConfig,
 };
 pub use self::validate::validate_remote_proxy;
+#[cfg(feature = "vnet")]
+pub(crate) use self::vnet::default_network as default_vnet_network;
+pub use self::vnet::VirtualNetConfig;
 
 #[cfg(test)]
 use self::parse::glob_match;

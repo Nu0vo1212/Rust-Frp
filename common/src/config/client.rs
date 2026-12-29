@@ -473,7 +473,7 @@ pub struct ClientConfig {
 
     /// VirtualNet 虚拟网络（`[virtualNet]`）。
     #[serde(default, rename = "virtualNet")]
-    pub virtual_net: crate::vnet::VirtualNetConfig,
+    pub virtual_net: super::VirtualNetConfig,
 
     /// 解析时发现的、**官方 frp 支持但 NFrp 未实现**的字段名。
     ///

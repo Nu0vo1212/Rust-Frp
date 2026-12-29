@@ -16,8 +16,9 @@ homepage = "https://github.com/Nu0vo1212/Rust-Frp"
 
 
 [workspace.dependencies]
-# 内部 crate
-nfrp-common = { path = "common", version = "0.7.11" }
+# 内部 crate（关闭默认特性，由各二进制按自身 feature 显式开启，
+# 否则 `--no-default-features` 会被 workspace feature 合并重新拉起 default）
+nfrp-common = { path = "common", version = "0.7.11", default-features = false }
 
 # 外部依赖（统一在此处锁定版本，保证各 crate 一致）
 # frp v2 控制通道加密，对应官方 go 实现的 HKDF-SHA256 + AES-256-GCM

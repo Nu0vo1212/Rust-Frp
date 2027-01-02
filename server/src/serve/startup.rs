@@ -143,6 +143,38 @@ pub fn preflight(cfg: &ServerConfig) -> Result<()> {
         let _ = frp::tls::server_config_from_pem_with_ca(cert, key, "")
             .with_context(|| format!("加载面板 HTTPS 证书失败（{cert} / {key}）"))?;
     }
+    // 审计 12：preflight 漏了 vnet / NLink QUIC 的配置校验 —— 这两块原先只在
+    // `serve_on_with` 启动时才校验，`--check` 会给假绿灯。
+    #[cfg(feature = "vnet")]
+    if cfg.vnet_listen_port().is_some() {
+        // 与启动路径同一个构造函数：网段 / 网关 / mtu 写错在这里就报。
+        let _ = crate::vnet::VnetHub::from_config(cfg)?;
+    }
+    #[cfg(not(feature = "vnet"))]
+    if cfg.vnet_listen_port().is_some() {
+        anyhow::bail!("本产物未编译 VirtualNet 支持（vnet feature），请换用带 vnet 的构建");
+    }
+    // NLink QUIC：`quic_listen` 的地址解析原先只在启动监听时做。
+    {
+        let nlink_rt = crate::nlink::NLinkRuntime::from_config(cfg, &cfg.effective_auth().token);
+        if nlink_rt.enabled()
+            && nlink_rt
+                .features
+                .active()
+                .contains(nfrp_common::nlink::CAP_QUIC)
+            && !cfg.nlink.quic_listen.trim().is_empty()
+        {
+            cfg.nlink
+                .quic_listen
+                .parse::<std::net::SocketAddr>()
+                .with_context(|| {
+                    format!(
+                        "[nlink] quic_listen 不是合法地址：{:?}（应形如 0.0.0.0:7000）",
+                        cfg.nlink.quic_listen
+                    )
+                })?;
+        }
+    }
     #[cfg(feature = "ssh_gateway")]
     crate::ssh_gateway::validate_config(cfg)?;
     // 没编 ssh_gateway 时，配置里打开了它就必须在启动/--check 阶段明确拒绝，

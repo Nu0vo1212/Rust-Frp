@@ -1000,3 +1000,83 @@ fn 响应侧_chunked_identity_不得被判为可安全分帧() {
          两者的口径分歧就是跨访客响应走私（D7-1）"
     );
 }
+
+/// 审计 8：上游响应 Content-Length 非法（如 `abc`）时，不转发响应体、
+/// 关闭访客连接与上游工作连接、记 debug 日志（而不是当成 0 并继续 keep-alive）。
+#[tokio::test]
+async fn 上游非法_Content_Length_不转发响应体并关闭双端() {
+    let registry = Arc::new(Registry::unlimited());
+    let client = dummy_client("run-bad-cl");
+    let (up_srv, mut up_cli) = duplex(64 * 1024);
+    client.submit_work(crate::pool::WorkItem::new(FrpConn::new(
+        Box::pin(up_srv),
+        nfrp_common::frp::WireVersion::V1,
+    )));
+
+    let table = Arc::new(table_with(vec![Arc::new(VhostRoute {
+        proxy_name: "web".into(),
+        client: client.clone(),
+        domain: "b.example.com".into(),
+        locations: vec!["/".into()],
+        http_user: String::new(),
+        http_pwd: String::new(),
+        route_by_http_user: String::new(),
+        rewrite_host: String::new(),
+        req_headers: HashMap::new(),
+        resp_headers: HashMap::new(),
+        kind: VhostKind::Http,
+    })]));
+
+    let (mut visitor, srv) = duplex(64 * 1024);
+    let opts = VhostOpts::new(VhostKind::Http, false);
+    let task = tokio::spawn(async move {
+        handle_http(
+            srv,
+            SocketAddr::from(([127, 0, 0, 1], 5001)),
+            table,
+            0,
+            opts,
+            registry,
+        )
+        .await
+    });
+
+    visitor
+        .write_all(b"GET / HTTP/1.1\r\nHost: b.example.com\r\n\r\n")
+        .await
+        .unwrap();
+    let mut sink = vec![0u8; 8192];
+    let _ = tokio::time::timeout(Duration::from_millis(300), up_cli.read(&mut sink)).await;
+    up_cli
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\nBODY-SHOULD-NOT-APPEAR")
+        .await
+        .unwrap();
+
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 4096];
+    while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(3), visitor.read(&mut buf)).await
+    {
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+    assert!(
+        text.contains("connection: close"),
+        "访客连接必须关闭：{text}"
+    );
+    assert!(
+        !text.contains("body-should-not-appear"),
+        "非法 CL 不得转发响应体：{text}"
+    );
+
+    // 上游工作连接同样必须关闭
+    let mut peer_buf = vec![0u8; 32];
+    let eof = tokio::time::timeout(Duration::from_secs(3), up_cli.read(&mut peer_buf)).await;
+    assert!(
+        matches!(eof, Ok(Ok(0)) | Ok(Err(_))),
+        "上游工作连接必须关闭，实际：{eof:?}"
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+}

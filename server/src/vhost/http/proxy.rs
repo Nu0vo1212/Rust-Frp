@@ -558,8 +558,27 @@ where
             // 手写就会再次漂移。`is_chunked` 的口径是"最后一个 token 是 chunked
             // 且前面只有 identity"，`identity, chunked` 这种 RFC 合法形态仍被接受
             let resp_te_chunked = nfrp_common::http_relay::is_chunked(&resp);
+            // 审计 8：上游响应 Content-Length 必须是合法非负整数。
+            // 此前 `parse().unwrap_or(0)` 把 `Content-Length: abc` 静默当成 0，
+            // 同时 `framed` 仍为 true（keep-alive）⇒ 访客把后续响应体错当成
+            // 本条响应，形成跨访客响应走私。
+            // 现在：不发响应体、关闭访客连接、关闭上游工作连接、记 debug 日志。
+            let resp_cl = resp
+                .get("content-length")
+                .map(|v| v.trim().parse::<usize>());
+            let invalid_cl = matches!(resp_cl, Some(Err(_)));
+            if invalid_cl {
+                debug!(
+                    %peer,
+                    proxy = %route.proxy_name,
+                    cl = ?resp.get("content-length"),
+                    "上游响应 Content-Length 非法，不转发响应体并关闭双端"
+                );
+            }
             let framed = if no_body {
                 true
+            } else if invalid_cl {
+                false
             } else if resp.get("transfer-encoding").is_some() {
                 // 不支持的 TE 形态（如 `chunked, gzip`）⇒ 无法安全定界
                 // ⇒ 当作"未分帧"，让调用方走 `Connection: close` 读完即断，
@@ -589,12 +608,18 @@ where
             // 两处必须完全一致，否则"判 keep-alive 用一个口径、读 body 用另一个口径"
             // 又是一次口径分歧 —— 这正是走私的通用成因。
             if !no_body {
+                if invalid_cl {
+                    // 不读、不转发任何响应体；关闭上游工作连接 + 访客连接
+                    let _ = up.stream.shutdown().await;
+                    io.stream.flush().await?;
+                    return Ok(());
+                }
                 if resp.get("transfer-encoding").is_some() {
                     if resp_te_chunked {
                         let raw = up.read_chunked().await?;
                         io.stream.write_all(&raw).await?;
                     } else if let Some(cl) = resp.get("content-length") {
-                        let n: usize = cl.trim().parse().unwrap_or(0);
+                        let n: usize = cl.trim().parse().expect("非法 CL 已在上面短路");
                         relay_fixed(&mut up, &mut io.stream, n).await?;
                     } else {
                         // 不支持的 TE 且没有 CL ⇒ 只能读到 EOF；连接必须关
@@ -603,7 +628,7 @@ where
                         return Ok(());
                     }
                 } else if let Some(cl) = resp.get("content-length") {
-                    let n: usize = cl.trim().parse().unwrap_or(0);
+                    let n: usize = cl.trim().parse().expect("非法 CL 已在上面短路");
                     relay_fixed(&mut up, &mut io.stream, n).await?;
                 } else {
                     // 既没有 Content-Length 也不是 chunked：读到 EOF 为止，访客连接必须关

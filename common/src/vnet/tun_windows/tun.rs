@@ -27,6 +27,71 @@ pub struct Tun {
 // * `session` 的读由**唯一**后台线程负责，`poll_read` 只读通道。
 unsafe impl Send for Tun {}
 
+// ---------------------------------------------------------------------------
+// 读线程状态机（与 Win32 解耦，便于单测）
+// ---------------------------------------------------------------------------
+
+/// 等待阶段的结果（`WaitForMultipleObjectsEx` 的三种有效返回）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitResult {
+    /// `WAIT_OBJECT_0`：读事件触发，环形缓冲里有包可取。
+    Readable,
+    /// `WAIT_OBJECT_0 + 1` 或等待失败：退出读线程。
+    Stop,
+}
+
+/// 一次取包的结果（`WintunReceivePacket`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RecvResult {
+    Packet(Vec<u8>),
+    /// `ERROR_NO_MORE_ITEMS`：这一轮取完了，回去等读事件。
+    Drained,
+    /// 其它错误（会话已结束等）：退出读线程。
+    Fatal,
+}
+
+/// 非阻塞检查停止事件是否已置位（`WaitForSingleObject(h, 0)`）。
+///
+/// `stop_event` 是**手动重置**事件，`WAIT_OBJECT_0` 不会消费信号，读循环可以反复查。
+pub(crate) fn stop_signaled(stop_event: Handle) -> bool {
+    unsafe { WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0 }
+}
+
+/// Wintun 读线程主循环（审计 H3 复核）。
+///
+/// 状态机：
+/// 1. 等 `[读事件, stop_event]` 任一触发；stop / 等待失败 ⇒ 退出。
+/// 2. 读事件触发 ⇒ 进入 drain 循环：**每取一个包之前先查一次停止信号**，
+///    然后取包。取尽（`Drained`）⇒ 回到第 1 步；致命错误（`Fatal`）⇒ 退出。
+///
+/// 为什么 drain 里也要查停止信号：持续有入站流量时 `WintunReceivePacket`
+/// 可以一直取得到包，内层循环会一直转；如果只在第 1 步看 stop_event，
+/// `Tun::drop` 里的 `join()` 就会被拖住（stop_event 早已置位，读线程却还在
+/// 内层取包）。这里保证停止信号一置位，最多再取 0 个包就退出。
+pub(crate) fn reader_loop<W, R, S, E>(mut wait: W, mut recv: R, mut stopped: S, mut emit: E)
+where
+    W: FnMut() -> WaitResult,
+    R: FnMut() -> RecvResult,
+    S: FnMut() -> bool,
+    E: FnMut(Vec<u8>),
+{
+    'read: loop {
+        if wait() == WaitResult::Stop {
+            break;
+        }
+        loop {
+            if stopped() {
+                break 'read;
+            }
+            match recv() {
+                RecvResult::Packet(data) => emit(data),
+                RecvResult::Drained => break,
+                RecvResult::Fatal => return,
+            }
+        }
+    }
+}
+
 impl Tun {
     /// 创建设备（不配地址；地址由调用方随后用 [`Self::set_address`] 配）。
     pub fn create(name: &str, mtu: u32) -> anyhow::Result<Self> {
@@ -99,8 +164,8 @@ impl Tun {
                     let session = session_raw as *mut c_void;
                     let read_event = read_raw as Handle;
                     let stop_event = stop_raw as Handle;
-                    loop {
-                        // 两个句柄一起等：数据可读 / 要求退出
+                    // 等 [读事件, stop_event]：WAIT_OBJECT_0 = 可读，其余（stop / 等待失败）= 退出
+                    let wait = || {
                         let handles = [read_event, stop_event];
                         let r = unsafe {
                             WaitForMultipleObjectsEx(
@@ -111,34 +176,36 @@ impl Tun {
                                 0,
                             )
                         };
-                        // WAIT_OBJECT_0 + 1 = stop_event
-                        if r == 1 {
-                            break;
+                        if r == WAIT_OBJECT_0 {
+                            WaitResult::Readable
+                        } else {
+                            WaitResult::Stop
                         }
-                        if r == u32::MAX {
-                            // 等待失败：退出线程（Drop 里会收拾句柄）
-                            break;
+                    };
+                    // 取一个包：取尽 → Drained，其它错误（会话已结束等）→ Fatal
+                    let recv = || {
+                        let mut size: Dword = 0;
+                        let pkt = unsafe { (api.receive_packet)(session, &mut size) };
+                        if pkt.is_null() {
+                            let e = unsafe { GetLastError() };
+                            return if e == ERROR_NO_MORE_ITEMS {
+                                RecvResult::Drained // 取完了，回去等事件
+                            } else {
+                                RecvResult::Fatal
+                            };
                         }
-                        // 把环形缓冲里现有的包全部取走
-                        loop {
-                            let mut size: Dword = 0;
-                            let pkt = unsafe { (api.receive_packet)(session, &mut size) };
-                            if pkt.is_null() {
-                                let e = unsafe { GetLastError() };
-                                if e == ERROR_NO_MORE_ITEMS {
-                                    break; // 取完了，回去等事件
-                                }
-                                // 其它错误（会话已结束）也退出
-                                return;
-                            }
-                            let data =
-                                unsafe { std::slice::from_raw_parts(pkt, size as usize).to_vec() };
-                            unsafe { (api.release_receive_packet)(session, pkt) };
-                            // 通道满了就丢包 —— UDP/IP 语义下这是正常的，
-                            // 阻塞读线程会让整个 TUN 停摆，那更糟。
-                            let _ = tx.try_send(data);
-                        }
-                    }
+                        // SAFETY：Wintun 保证返回的缓冲至少有 size 字节可读；拷完立刻归还
+                        let data =
+                            unsafe { std::slice::from_raw_parts(pkt, size as usize).to_vec() };
+                        unsafe { (api.release_receive_packet)(session, pkt) };
+                        RecvResult::Packet(data)
+                    };
+                    // 通道满了就丢包 —— UDP/IP 语义下这是正常的，
+                    // 阻塞读线程会让整个 TUN 停摆，那更糟。
+                    let emit = |data: Vec<u8>| {
+                        let _ = tx.try_send(data);
+                    };
+                    reader_loop(wait, recv, || stop_signaled(stop_event), emit);
                 })
                 .map_err(|e| anyhow::anyhow!("启动 Wintun 读线程失败：{e}"))?
         };

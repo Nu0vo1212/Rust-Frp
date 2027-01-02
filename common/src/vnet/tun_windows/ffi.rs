@@ -13,6 +13,8 @@ pub(crate) type Lpcwstr = *const u16;
 pub(crate) const ERROR_NO_MORE_ITEMS: Dword = 259;
 pub(crate) const ERROR_BUFFER_OVERFLOW: Dword = 111;
 pub(crate) const INFINITE: Dword = 0xFFFF_FFFF;
+/// `WaitForSingleObject` / `WaitForMultipleObjectsEx` 的返回值：对象已触发。
+pub(crate) const WAIT_OBJECT_0: Dword = 0;
 pub(crate) const LOAD_WITH_ALTERED_SEARCH_PATH: Dword = 0x0000_0008;
 /// 只搜 System32（审计 47：不再让裸文件名走默认搜索顺序，那包含 CWD）。
 pub(crate) const LOAD_LIBRARY_SEARCH_SYSTEM32: Dword = 0x0000_0800;
@@ -36,6 +38,7 @@ extern "system" {
         name: Lpcwstr,
     ) -> Handle;
     pub(crate) fn SetEvent(handle: Handle) -> Bool;
+    pub(crate) fn WaitForSingleObject(handle: Handle, ms: Dword) -> Dword;
     pub(crate) fn CloseHandle(handle: Handle) -> Bool;
 }
 

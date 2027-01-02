@@ -140,7 +140,25 @@ where
 ///
 /// 不限速时行为与 [`crate::util::relay_between`] 完全一致（走同一条拷贝路径），
 /// 所以调用方可以无条件使用这个函数。
+/// 半关闭后的收尾宽限（审计 20：两个方向共用同一个宽限）。
+const HALF_CLOSE_GRACE: Duration = Duration::from_secs(10);
+
 pub async fn relay_throttled<A, B>(a: A, b: B, up: u64, down: u64) -> std::io::Result<(u64, u64)>
+where
+    A: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    B: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    relay_throttled_with_grace(a, b, up, down, HALF_CLOSE_GRACE).await
+}
+
+/// 同 [`relay_throttled`]，但宽限可调（测试用，避免等 10 秒）。
+async fn relay_throttled_with_grace<A, B>(
+    a: A,
+    b: B,
+    up: u64,
+    down: u64,
+    grace: Duration,
+) -> std::io::Result<(u64, u64)>
 where
     A: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     B: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -148,21 +166,43 @@ where
     let (ar, aw) = tokio::io::split(a);
     let (br, bw) = tokio::io::split(b);
 
-    let t1 = tokio::spawn(copy_one(ar, bw, up));
-    let t2 = tokio::spawn(copy_one(br, aw, down));
+    let mut t1 = tokio::spawn(copy_one(ar, bw, up));
+    let mut t2 = tokio::spawn(copy_one(br, aw, down));
 
     // 一个方向结束（对端 EOF）后，另一个方向通常也会很快结束。
-    // 给它 10 秒收尾是为了拿到准确的回程字节数；超时就直接取消 ——
+    // 给它宽限是为了拿到准确的回程字节数；超时就直接取消 ——
     // 有些服务端收到半关闭并不会主动断开，死等会把连接挂住。
-    let up_bytes = match t1.await {
-        Ok(r) => r?,
-        Err(e) => return Err(std::io::Error::other(e)),
+    //
+    // 审计 20：原先**只有 t2 有超时**，t1 方向挂住时整个转发永不返回。
+    // 审计 19：超时 / 出错路径上另一个 copy task 被 detach 掉，仍持有
+    // 半条连接（socket + fd 泄漏）—— 这里一律 `abort()` 掉。
+    let up_bytes = match tokio::time::timeout(grace, &mut t1).await {
+        Ok(Ok(Ok(n))) => n,
+        Ok(Ok(Err(e))) => {
+            t2.abort();
+            return Err(e);
+        }
+        Ok(Err(e)) => {
+            t2.abort();
+            return Err(std::io::Error::other(e));
+        }
+        Err(_) => {
+            t1.abort();
+            t2.abort();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "限速转发：上行方向宽限内未结束",
+            ));
+        }
     };
-    match tokio::time::timeout(Duration::from_secs(10), t2).await {
+    match tokio::time::timeout(grace, &mut t2).await {
         Ok(Ok(Ok(down))) => Ok((up_bytes, down)),
         Ok(Ok(Err(e))) => Err(e),
         Ok(Err(e)) => Err(std::io::Error::other(e)),
-        Err(_) => Ok((up_bytes, 0)),
+        Err(_) => {
+            t2.abort();
+            Ok((up_bytes, 0))
+        }
     }
 }
 
@@ -263,6 +303,71 @@ mod tests {
         assert!(
             elapsed >= Duration::from_millis(300),
             "200KB/s 传 200KB 至少要 0.3 秒以上，实际 {elapsed:?} —— 限流没生效？"
+        );
+    }
+    /// 永不就绪的流（读挂起），Drop 时计数（审计 19/20 用）。
+    struct Stuck(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl AsyncRead for Stuck {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Stuck {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// 审计 19/20：两个方向都有超时；超时后另一个 copy task 必须被 abort
+    /// （不能 detach 泄漏半条连接），两个流都要被释放。
+    #[tokio::test]
+    async fn 双向转发超时必须返回并释放两条流() {
+        let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = Stuck(drops.clone());
+        let b = Stuck(drops.clone());
+        let r = tokio::time::timeout(
+            Duration::from_secs(2),
+            relay_throttled_with_grace(a, b, 0, 0, Duration::from_millis(30)),
+        )
+        .await
+        .expect("relay_throttled 必须自己超时返回，不能永久挂起");
+        assert!(
+            matches!(r, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "方向一超时应返回 TimedOut：{r:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            drops.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "两个方向的流都必须被释放（原先 t2 被 detach 泄漏）"
         );
     }
 }

@@ -34,6 +34,12 @@ const SESSION_IDLE: Duration = Duration::from_secs(30);
 /// 工作连接心跳间隔（官方 frps 对 UDP 工作连接有 60s 读超时）。
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
+/// 单个 UDP 代理上同时存在的访客会话上限（审计 43）。
+///
+/// 会话 key 由对端提供的 `remote_addr` 决定，每个会话一个本地 UDP socket
+/// + 2 个 task —— 原先没有上限，伪造 remote_addr 就能无界建会话（fd / 内存耗尽）。
+const MAX_UDP_SESSIONS: usize = 256;
+
 /// 一个访客对应的本地会话：往这里塞数据就会发到内网 UDP 服务。
 type SessionTx = mpsc::Sender<Vec<u8>>;
 
@@ -114,6 +120,14 @@ async fn new_session(
     // 单报文缓冲上限（官方 frpc 的 `udpPacketSize`）
     packet_size: usize,
 ) -> Result<SessionTx> {
+    // 审计 43：会话数上限 —— key 由对端提供的 remote_addr 决定，
+    // 每个会话一个 socket + 两个 task，原先没有任何上限。
+    {
+        let n = sessions.lock().unwrap_or_else(|e| e.into_inner()).len();
+        if n >= MAX_UDP_SESSIONS {
+            anyhow::bail!("UDP 会话数已达上限 {MAX_UDP_SESSIONS}");
+        }
+    }
     let bind: SocketAddr = if local.is_ipv4() {
         "0.0.0.0:0".parse().unwrap()
     } else {
@@ -188,4 +202,38 @@ async fn new_session(
         .unwrap_or_else(|e| e.into_inner())
         .insert(remote.key(), tx.clone());
     Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 审计 43：会话数达到上限后必须拒绝新建（不再无界建 socket + 2 task）。
+    #[tokio::test]
+    async fn udp_会话数达到上限必须拒绝() {
+        let local: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let sessions: Arc<Mutex<HashMap<String, SessionTx>>> = Arc::new(Mutex::new(HashMap::new()));
+        let (to_server, _rx) = mpsc::channel::<UdpPacket>(4);
+
+        // 填满会话表（key 是对端可任意伪造的 remote_addr）
+        for i in 0..MAX_UDP_SESSIONS {
+            let (s, _r) = mpsc::channel::<Vec<u8>>(1);
+            sessions
+                .lock()
+                .unwrap()
+                .insert(format!("10.0.0.1:{}", i + 1), s);
+        }
+
+        let remote = UdpAddr {
+            ip: "10.0.0.1".into(),
+            port: 9999,
+            zone: String::new(),
+        };
+        let r = new_session(&local, &remote, &sessions, &to_server, 1500).await;
+        assert!(r.is_err(), "达到上限后必须拒绝新建会话");
+        assert!(
+            format!("{:#}", r.err().unwrap()).contains("上限"),
+            "错误信息要能说清是会话数上限"
+        );
+    }
 }

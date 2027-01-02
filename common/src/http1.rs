@@ -111,8 +111,41 @@ fn headers_all_in_head(head: &str, name: &str) -> Vec<String> {
     out
 }
 
+/// 整个请求的读取超时（审计 45：原先无读超时，慢速发送可无限挂住）。
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 请求体读取上限（审计 45：原先缓冲上限只看头常量，与体无关）。
+const MAX_BODY: usize = 1024 * 1024;
+
 /// 读一条完整的 HTTP 请求（到请求体读完为止；每个连接只处理一条）。
+///
+/// 审计 45：加了整体读超时（[`READ_TIMEOUT`]），并给请求体单独设上限
+/// （[`MAX_BODY`]）；头仍受 [`MAX_HEAD`] 约束（原先放到了 `MAX_HEAD * 4`）。
 pub async fn read_request<S>(stream: &mut S) -> std::io::Result<Request>
+where
+    S: AsyncRead + Unpin,
+{
+    read_request_with_timeout(stream, READ_TIMEOUT).await
+}
+
+/// 同 [`read_request`]，但超时可调（测试用，避免等 10 秒）。
+async fn read_request_with_timeout<S>(
+    stream: &mut S,
+    timeout: std::time::Duration,
+) -> std::io::Result<Request>
+where
+    S: AsyncRead + Unpin,
+{
+    match tokio::time::timeout(timeout, read_request_inner(stream)).await {
+        Ok(r) => r,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "读取 HTTP 请求超时",
+        )),
+    }
+}
+
+async fn read_request_inner<S>(stream: &mut S) -> std::io::Result<Request>
 where
     S: AsyncRead + Unpin,
 {
@@ -127,10 +160,11 @@ where
         }
         buf.extend_from_slice(&chunk[..n]);
 
-        if buf.len() > MAX_HEAD * 4 {
-            break;
-        }
         let Some(off) = body_offset(&buf) else {
+            // 头还没齐：只允许 MAX_HEAD 字节（原先放到了 MAX_HEAD * 4）
+            if buf.len() > MAX_HEAD {
+                break;
+            }
             continue;
         };
         if want_body == 0 {
@@ -138,7 +172,8 @@ where
             let head = String::from_utf8_lossy(&buf[..off]).to_string();
             want_body = header_in_head(&head, "content-length")
                 .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .min(MAX_BODY);
         }
         if buf.len() - off >= want_body {
             break;
@@ -531,6 +566,60 @@ mod tests {
             head: "GET /a:b HTTP/1.1".into(),
         };
         assert!(r2.headers_all("a").is_empty(), "请求行不该被当成头");
+    }
+    /// 永不就绪的读端（审计 45 用）。
+    struct Stuck;
+
+    impl AsyncRead for Stuck {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// 审计 45：慢速发送（永不发完）必须在超时后返回 TimedOut，不能无限挂住。
+    #[tokio::test]
+    async fn 读请求超时必须返回() {
+        let mut s = Stuck;
+        let r = read_request_with_timeout(&mut s, std::time::Duration::from_millis(30)).await;
+        assert!(
+            matches!(r, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "{r:?}"
+        );
+    }
+
+    /// 审计 45：请求头超过 MAX_HEAD 就停止读取（原先放宽到 MAX_HEAD * 4）。
+    #[tokio::test]
+    async fn 请求头超过_MAX_HEAD_就停() {
+        let big = format!("GET / HTTP/1.1\r\nX-Pad: {}", "a".repeat(MAX_HEAD * 2));
+        let total = big.len() as u64;
+        let mut s = std::io::Cursor::new(big.into_bytes());
+        let _ = read_request(&mut s).await.unwrap();
+        assert!(
+            s.position() < total,
+            "头超过 MAX_HEAD 必须提前停读，实际读到 {} / {total}",
+            s.position()
+        );
+    }
+
+    /// 审计 45：请求体有独立上限 MAX_BODY（原先只受 MAX_HEAD * 4 约束）。
+    #[tokio::test]
+    async fn 请求体不得超过_MAX_BODY() {
+        let head = "POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
+        let mut raw = head.as_bytes().to_vec();
+        raw.extend(std::iter::repeat_n(b'x', MAX_BODY * 2));
+        let total = raw.len() as u64;
+        let mut s = std::io::Cursor::new(raw);
+        let _ = read_request(&mut s).await.unwrap();
+        assert!(
+            s.position() <= (head.len() + MAX_BODY + 2048) as u64,
+            "请求体读取必须被 MAX_BODY 截住，实际读到 {} / {total}",
+            s.position()
+        );
+        assert!(s.position() < total);
     }
 }
 

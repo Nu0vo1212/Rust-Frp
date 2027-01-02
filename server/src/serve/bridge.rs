@@ -274,6 +274,20 @@ pub async fn bridge(user: PendingUser, work: WorkItem, registry: &Arc<Registry>)
 /// * 服务端只是把**整条 `UdpPacket` 帧（含 `remote_addr`）**原样在两端之间搬过来，
 ///   不解析 payload —— 这样 provider 侧仍能按 `remote_addr` 把响应写回正确的本地应用；
 /// * UDP 编码（JSON / 二进制）必须跟控制会话协商值一致。
+/// SUDP 桥接每条方向的中继队列深度（审计 18）。
+///
+/// 每条 `UdpPacket` 最大约 64 KiB；原先 1024 深 × 2 方向 ≈ 128 MiB/bridge。
+/// 64 深 ≈ 8 MiB/bridge，仍能给突发留出余量。
+const SUDP_CHANNEL_CAP: usize = 64;
+
+/// 取一个 SUDP 桥接的全局连接名额（审计 18）。
+///
+/// H10 的连接配额原先只覆盖 vhost / 控制面 / 普通 relay，SUDP 桥接可以
+/// 无上限建（每桥 2 条连接 + 两条 1024 深通道）。
+fn acquire_sudp_permit(registry: &Registry) -> Option<crate::limits::Permit> {
+    registry.try_acquire_global_conn()
+}
+
 pub(super) fn spawn_sudp_bridge(
     conn: FrpConn,
     work: WorkItem,
@@ -283,7 +297,14 @@ pub(super) fn spawn_sudp_bridge(
     visitor_run_id: String,
     peer: SocketAddr,
 ) {
+    // 审计 18：配额满直接拒绝，不 spawn 桥接任务
+    let Some(permit) = acquire_sudp_permit(&registry) else {
+        debug!(%peer, proxy = %proxy_name, "全局连接数已满，拒绝 SUDP 桥接");
+        return;
+    };
     tokio::spawn(async move {
+        // 名额一直持有到桥接结束
+        let _permit = permit;
         let allowed = check_new_user_conn(
             &registry,
             &visitor_user,
@@ -358,9 +379,9 @@ async fn relay_sudp_frames(a: FrpConn, b: FrpConn) -> Result<(u64, u64)> {
     use tokio::sync::mpsc;
 
     // a -> b 方向：协程 A 读 a，协程 B 写 b（上行，访客请求）
-    let (to_b_tx, to_b_rx) = mpsc::channel::<UdpPacket>(1024);
+    let (to_b_tx, to_b_rx) = mpsc::channel::<UdpPacket>(SUDP_CHANNEL_CAP);
     // b -> a 方向：协程 B 读 b，协程 A 写 a（下行，服务回包）
-    let (to_a_tx, to_a_rx) = mpsc::channel::<UdpPacket>(1024);
+    let (to_a_tx, to_a_rx) = mpsc::channel::<UdpPacket>(SUDP_CHANNEL_CAP);
 
     let up = std::sync::Arc::new(AtomicU64::new(0));
     let down = std::sync::Arc::new(AtomicU64::new(0));
@@ -435,4 +456,35 @@ async fn relay_sudp_frames(a: FrpConn, b: FrpConn) -> Result<(u64, u64)> {
     tokio::join!(side_a, side_b);
 
     Ok((up.load(Ordering::Relaxed), down.load(Ordering::Relaxed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 审计 18：SUDP 桥接占全局连接名额（配额满必须拒绝、归还后放行），
+    /// 且中继队列深度有界（原先 1024 深 ≈ 128 MiB/bridge）。
+    #[test]
+    fn sudp_桥接占全局连接名额且队列有界() {
+        use crate::registry::ServerLimits;
+
+        let registry = Registry::new(ServerLimits {
+            max_total_conns: 1,
+            ..Default::default()
+        });
+        let held = registry.try_acquire_global_conn().expect("第一个名额");
+        assert!(
+            acquire_sudp_permit(&registry).is_none(),
+            "配额已满必须拒绝 SUDP 桥接"
+        );
+        drop(held);
+        assert!(
+            acquire_sudp_permit(&registry).is_some(),
+            "名额归还后应当放行"
+        );
+        assert!(
+            SUDP_CHANNEL_CAP <= 64,
+            "中继队列必须保持浅，实际 {SUDP_CHANNEL_CAP}"
+        );
+    }
 }

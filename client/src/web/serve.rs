@@ -1,5 +1,15 @@
 use super::*;
 
+/// 客户端管理界面同时处理的连接上限（审计 32）。
+const MAX_WEB_CONNS: usize = 64;
+
+/// 取一个管理界面的并发连接名额（审计 32：预认证阶段也要有上限）。
+fn try_acquire_web_slot(
+    gate: &Arc<tokio::sync::Semaphore>,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    gate.clone().try_acquire_owned().ok()
+}
+
 /// 从请求体里取代理名。
 ///
 /// 两种写法都收：`{"name":"web"}` 和裸的 `web`
@@ -61,12 +71,22 @@ pub async fn run_with_tls(listener: TcpListener, hub: Arc<Hub>, tls: Option<TlsA
         info!("管理界面已启用 Basic Auth（用户 {user}）");
     }
 
+    // 审计 32：并发连接闸门 —— 预认证阶段的连接（含 TLS 握手）也算进来。
+    let gate = Arc::new(tokio::sync::Semaphore::new(MAX_WEB_CONNS));
+
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
+                // 审计 32：超过并发上限直接关闭连接（不再无界 spawn）
+                let Some(permit) = try_acquire_web_slot(&gate) else {
+                    debug!(%peer, "管理界面并发连接已达上限 {MAX_WEB_CONNS}，关闭连接");
+                    drop(stream);
+                    continue;
+                };
                 let hub = hub.clone();
                 let tls = tls.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let result = match tls {
                         Some(acceptor) => match tokio::time::timeout(
                             Duration::from_secs(10),
@@ -414,5 +434,30 @@ pub async fn handle_request(
             let r = remove_live(conn, proxies, store, cfg, &name).await;
             let _ = reply.send(r);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 审计 32：管理界面并发连接上限（预认证阶段也要算）——
+    /// 名额耗尽时必须拒绝新连接，归还后重新放行。
+    #[test]
+    fn 管理界面并发连接上限生效() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(MAX_WEB_CONNS));
+        let mut held = Vec::new();
+        for i in 0..MAX_WEB_CONNS {
+            held.push(try_acquire_web_slot(&gate).unwrap_or_else(|| panic!("第 {i} 个名额")));
+        }
+        assert!(
+            try_acquire_web_slot(&gate).is_none(),
+            "名额耗尽后必须拒绝新连接"
+        );
+        held.pop();
+        assert!(
+            try_acquire_web_slot(&gate).is_some(),
+            "归还名额后必须重新放行"
+        );
     }
 }

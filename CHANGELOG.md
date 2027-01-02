@@ -55,6 +55,10 @@ low/info 未处理。完整对照表见仓库外的审计修复报告。
   DNS 应答未校验来源地址、`NewWorkConn` / `Ping` 的 `Debug` 泄漏 `privilege_key`；
   结论：`prefix < 8` 拒绝建卡、校验 DNS 应答来源、`Debug` 脱敏；
   回归测试：`服务端下发的过宽网段必须拒绝`、`凭证字段的_debug_必须脱敏但不影响序列化`。
+- **0.7.12 / 2027-01-02** —— 问题：cargo audit 对发布依赖报 4 条公告（`serde_json` 1.0.151：
+  RUSTSEC-2026-0649 / 0650 / 0659；`p521` 0.14.0：RUSTSEC-2026-0662，均在 SSH 网关依赖链上）；
+  结论：`serde_json` 升到 1.0.158、`p521` 升到 0.14.1（连带 `ecdsa` 0.17.0 → 0.17.1）；
+  回归测试：未标注（`cargo audit` + `cargo test --workspace` 全量 1077 通过）。
 
 ### Fixed
 

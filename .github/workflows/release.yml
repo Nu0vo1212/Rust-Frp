@@ -469,17 +469,19 @@ jobs:
           find dist -type f ! -name '*.md' -exec cp {} out/ \;
           ls -l out
 
-      - name: create release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          # ★ 显式给 tag_name：手动触发（workflow_dispatch）时 `github.ref_name` 是
-          # **分支名**，不指定的话会打出个叫 `main` 的 Release。
-          # 打 tag 触发时 ref_name 就是标签本身，表达式的右侧兜底。
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: |
-            out/*
-          generate_release_notes: true
-          fail_on_unmatched_files: false
+      # 不再用 softprops/action-gh-release：它同时删旧资产再并发上传，删完立刻上传会遇到 422，
+      # 静默扔丢一个资产并让整个 job 红灯（2027-01-02 同版本号重建时踩过）。
+      # 改用 gh CLI：新 Release 才创建，已存在则只 --clobber 逐个替换资产，不动已写好的说明。
+      - name: create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --generate-notes --title "$TAG"
+          fi
+          find out -maxdepth 1 -type f -print0 | sort -z | xargs -0 -n 1 gh release upload "$TAG" --clobber
 
   docker:
     name: push ghcr.io image

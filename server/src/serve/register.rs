@@ -488,15 +488,10 @@ async fn proxy_accept_loop(listener: TcpListener, remote_port: u16, registry: Ar
                     let nlink_rt = registry.nlink();
                     if let Some(rule) = nlink_rt.knock_rule(remote_port) {
                         if !nlink_rt.knock.is_allowed(peer.ip(), remote_port) {
-                            let mut probe = stream;
-                            let _ = crate::nlink::try_knock(
-                                &mut probe,
-                                rule,
-                                peer.ip(),
-                                &nlink_rt.knock,
-                            )
-                            .await;
-                            debug!(%peer, port = remote_port, "未敲门的连接已关闭");
+                            // 审计 50：敲门校验最多阻塞 2 秒（等对端发 33 字节）。
+                            // 原先在 accept 循环里 await —— 一个未敲门连接就能把
+                            // 整个数据面的 accept 卡住 2 秒。移到独立任务里做。
+                            spawn_knock_probe(stream, rule.clone(), peer, remote_port, nlink_rt);
                             continue;
                         }
                     }
@@ -547,5 +542,59 @@ async fn proxy_accept_loop(listener: TcpListener, remote_port: u16, registry: Ar
                 break;
             }
         }
+    }
+}
+
+/// 审计 50：把未敲门连接的校验放进独立任务。
+///
+/// `try_knock` 最多阻塞 2 秒（等对端发 33 字节敲门包）。原先在数据面
+/// accept 循环里 `await`，一个未敲门连接就能把整个端口的 accept 卡住。
+fn spawn_knock_probe(
+    stream: tokio::net::TcpStream,
+    rule: nfrp_common::nlink::knock::KnockRule,
+    peer: std::net::SocketAddr,
+    remote_port: u16,
+    nlink_rt: Arc<crate::nlink::NLinkRuntime>,
+) {
+    tokio::spawn(async move {
+        let mut probe = stream;
+        let _ = crate::nlink::try_knock(&mut probe, &rule, peer.ip(), &nlink_rt.knock).await;
+        debug!(%peer, port = remote_port, "未敲门的连接已关闭");
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// 审计 50：未敲门连接的 2 秒校验不得阻塞数据面 accept 循环。
+    #[tokio::test]
+    async fn 未敲门连接的校验不阻塞_accept_循环() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let _ = tokio::net::TcpStream::connect(addr).await;
+            // 故意什么都不发：try_knock 会一直等到 2 秒超时
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        });
+        let (stream, peer) = l.accept().await.unwrap();
+
+        let registry = Arc::new(Registry::new(crate::registry::ServerLimits::default()));
+        let nlink_rt = registry.nlink();
+        let rule = nfrp_common::nlink::knock::KnockRule {
+            port: 0,
+            secret: "s".into(),
+            window: 30,
+        };
+
+        let t0 = std::time::Instant::now();
+        spawn_knock_probe(stream, rule, peer, 0, nlink_rt);
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "必须立即返回（不能等 2 秒超时），实际 {:?}",
+            t0.elapsed()
+        );
+        let _ = client.await;
     }
 }

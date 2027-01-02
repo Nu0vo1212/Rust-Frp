@@ -433,4 +433,37 @@ mod tests {
         assert!(parse_local_bind("not-an-ip").is_err());
         assert!(parse_local_bind("").is_err());
     }
+
+    /// 审计 48：frpc WebSocket 升级 e2e 回归 —— 走 `raw_connect` 的
+    /// `ws::connect` 路径与服务端 `ws::accept` 完整握手，并双向收发二进制帧。
+    #[tokio::test]
+    async fn frpc_websocket_升级_e2e_回归() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let ln = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = ln.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = ln.accept().await.unwrap();
+            let mut ws = nfrp_common::ws::accept(sock).await.expect("ws accept");
+            let mut buf = [0u8; 4];
+            ws.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            ws.write_all(b"pong").await.unwrap();
+            ws.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+
+        let mut cfg = ClientConfig::default();
+        cfg.server_addr = "127.0.0.1".into();
+        cfg.server_port = addr.port();
+        cfg.websocket_enable = true;
+        let mut stream = raw_connect(&cfg).await.expect("ws 升级必须成功");
+        stream.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut reply))
+            .await
+            .expect("ws 往返超时")
+            .unwrap();
+        assert_eq!(&reply, b"pong");
+        server.await.unwrap();
+    }
 }

@@ -873,7 +873,7 @@ mod tests {
     /// 审计 56 / H6：NLink QUIC 的 connect_with_alpn 同样贯通证书校验；
     /// verify=true 拒绝自签证书，verify=false 放行；显式本地绑定生效。
     #[tokio::test]
-    async fn 证书校验贯通_nlink_QUIC_且本地绑定生效() {
+    async fn 证书校验贯通_nlink_quic_且本地绑定生效() {
         let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let ep = listen_with_alpn(&addr, crate::nlink::ALPN)
             .await

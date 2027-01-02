@@ -476,3 +476,37 @@ async fn 部分写后重试不得重复发送载荷() {
     assert_eq!(assembled, payload);
     assert_eq!(wire.len(), 2 + 2 + 4 + payload.len());
 }
+
+/// 审计 48：升级头只读到一半就停住，总超时后必须报错并关闭连接。
+#[tokio::test]
+async fn 升级半截头超时必须关闭() {
+    let (mut cli, mut srv) = tokio::io::duplex(4096);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let writer = tokio::spawn(async move {
+        cli.write_all(b"GET /~!frp HTTP/1.1\r\nUpgrade: websocket\r\n")
+            .await
+            .unwrap();
+        // 故意不发结尾空行，保持连接打开；等待服务端超时后关闭（对端读到 EOF）
+        let mut b = [0u8; 16];
+        let after =
+            tokio::time::timeout(std::time::Duration::from_millis(500), cli.read(&mut b)).await;
+        let _ = tx.send(matches!(after, Ok(Ok(0)) | Ok(Err(_))));
+    });
+
+    let mut buf = Vec::new();
+    let r = super::read_upgrade_head(
+        &mut srv,
+        &mut buf,
+        std::time::Duration::from_millis(80),
+        "请求头",
+    )
+    .await;
+    assert!(r.is_err(), "半截头必须超时");
+    assert!(r.unwrap_err().to_string().contains("超时"));
+
+    assert!(
+        rx.await.unwrap_or(false),
+        "超时后服务端必须关闭连接（对端应读到 EOF）"
+    );
+    writer.abort();
+}

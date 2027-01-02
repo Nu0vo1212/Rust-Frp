@@ -29,6 +29,59 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
+/// 审计 48：WebSocket 升级读头的**总**超时（10s）。
+///
+/// 此前逐次 `read()` 无超时：对端连上后只发半截头就停住，握手任务会永远挂着，
+/// 占住预认证槽位 / 工作连接。这里是整个升级读头的总预算（不是单次 read），
+/// 超时后主动关闭连接并返回错误。
+const UPGRADE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 超时时尽力关闭底层连接（限时 200ms，避免 shutdown 本身卡住）。
+async fn close_on_timeout<S: AsyncWrite + Unpin>(stream: &mut S) {
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), stream.shutdown()).await;
+}
+
+/// 审计 48：在总超时 `timeout` 内读完整条升级头；超时后关闭连接。
+///
+/// 抽成带参数的辅助函数是为了回归测试能用短超时覆盖同一条代码路径，
+/// 生产路径统一传 [`UPGRADE_TIMEOUT`]（10s）。
+async fn read_upgrade_head<S>(
+    stream: &mut S,
+    buf: &mut Vec<u8>,
+    timeout: std::time::Duration,
+    side: &str,
+) -> WsResult<usize>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    match tokio::time::timeout(timeout, async {
+        loop {
+            if let Some(i) = find_head_end(buf) {
+                return Ok(i + 4);
+            }
+            if buf.len() > MAX_HANDSHAKE {
+                return Err(WsError::Handshake("升级头超过 16 KiB".into()));
+            }
+            let mut chunk = [0u8; 1024];
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                return Err(WsError::Handshake(format!("对端在{side}发完前断开")));
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            close_on_timeout(stream).await;
+            Err(WsError::Handshake(format!(
+                "WebSocket 升级读{side}超时（10s）"
+            )))
+        }
+    }
+}
+
 /// frp 的 WebSocket 固定路径（官方 `pkg/util/net/websocket.go`）。
 pub const FRP_WS_PATH: &str = "/~!frp";
 
@@ -130,20 +183,7 @@ where
 {
     let mut stream = stream;
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
-    let head_end = loop {
-        if let Some(i) = find_head_end(&buf) {
-            break i + 4;
-        }
-        if buf.len() > MAX_HANDSHAKE {
-            return Err(WsError::Handshake("请求头超过 16 KiB".into()));
-        }
-        let mut chunk = [0u8; 1024];
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            return Err(WsError::Handshake("对端在请求头发完前断开".into()));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
+    let head_end = read_upgrade_head(&mut stream, &mut buf, UPGRADE_TIMEOUT, "请求头").await?;
 
     let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
     let (method, path) = parse_request_line(&head);
@@ -215,20 +255,7 @@ where
 
     // 读响应头
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
-    let head_end = loop {
-        if let Some(i) = find_head_end(&buf) {
-            break i + 4;
-        }
-        if buf.len() > MAX_HANDSHAKE {
-            return Err(WsError::Handshake("响应头超过 16 KiB".into()));
-        }
-        let mut chunk = [0u8; 1024];
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            return Err(WsError::Handshake("服务端在响应头发完前断开".into()));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
+    let head_end = read_upgrade_head(&mut stream, &mut buf, UPGRADE_TIMEOUT, "响应头").await?;
     let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
     let (_, status) = parse_request_line(&head);
     let code: u16 = status

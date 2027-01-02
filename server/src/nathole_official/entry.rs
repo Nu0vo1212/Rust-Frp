@@ -277,9 +277,7 @@ pub fn handle_client(provider_client: &Arc<ClientState>, m: &NatHoleClient) -> b
     );
 
     {
-        let mut g = report_infos().lock().unwrap_or_else(|e| e.into_inner());
-        g.retain(|_, r| r.created.elapsed() < Duration::from_secs(60));
-        g.insert(
+        insert_report_info(
             s.sid.clone(),
             ReportInfo {
                 key,

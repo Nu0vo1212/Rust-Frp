@@ -1,5 +1,32 @@
 use super::*;
 
+/// 审计 51：指纹表 / 回报表的条目上限与淘汰批量（1/8）。
+pub(crate) const MAX_HOLE_RECORDS: usize = 4096;
+pub(crate) const MAX_REPORT_INFOS: usize = 4096;
+/// 单个指纹 key 的**字节**上限（key 由客户端可控的 NAT 特征拼成）。
+pub(crate) const MAX_KEY_BYTES: usize = 256;
+/// 单个 key 下的分数列表长度上限（HoleRecords.scores）。
+pub(crate) const MAX_SCORES_PER_KEY: usize = 32;
+
+/// 批量淘汰最旧的 `EVICT_BATCH` 条（审计 51）。
+///
+/// 两道防线：`retain` 按 TTL 清过期，这里按 `last_update` / `created`
+/// 淘汰最旧的 1/8 —— 4096 条全表扫一次可接受，且避免每插一条都全表排序。
+pub(crate) fn evict_oldest<V, F>(map: &mut std::collections::HashMap<String, V>, cap: usize, at: F)
+where
+    F: Fn(&V) -> Instant,
+{
+    if map.len() < cap {
+        return;
+    }
+    let n = (cap / 8).max(1); // 每轮淘汰 1/8
+    let mut oldest: Vec<(Instant, String)> = map.iter().map(|(k, v)| (at(v), k.clone())).collect();
+    oldest.sort_by_key(|(t, _)| *t);
+    for (_, k) in oldest.into_iter().take(n) {
+        map.remove(&k);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct BehaviorScore {
     pub(crate) mode: i64,
@@ -81,6 +108,7 @@ impl HoleRecords {
             scores.extend(scores_by_mode(1, 1));
             scores.extend(scores_by_mode(3, 1));
         }
+        scores.truncate(MAX_SCORES_PER_KEY);
         Self {
             scores,
             last_update: Instant::now(),
@@ -133,7 +161,7 @@ pub(crate) fn fingerprint_key(
     // 而且不需要为一个内部缓存键额外引入 md5 依赖。
     let v_ip = parse_ips(v_addrs).into_iter().next().unwrap_or_default();
     let c_ip = parse_ips(c_addrs).into_iter().next().unwrap_or_default();
-    format!(
+    let mut key = format!(
         "{}|{}|{}|{}|{}|{}|{}|{}",
         v_ip,
         v.nat_type,
@@ -143,7 +171,12 @@ pub(crate) fn fingerprint_key(
         c.nat_type,
         c.behavior,
         c.regular_ports_change
-    )
+    );
+    // 审计 51：按**字节**限长（不是字符数）—— NAT 特征字段来自客户端
+    if key.len() > MAX_KEY_BYTES {
+        key.truncate(key.floor_char_boundary(MAX_KEY_BYTES));
+    }
+    key
 }
 
 /// 官方 `Analyzer.GetRecommandBehaviors`：选 mode/index，并按方向交换行为。
@@ -155,10 +188,25 @@ pub(crate) fn get_recommand_behaviors(
     let mut g = hole_records().lock().unwrap_or_else(|e| e.into_inner());
     let reserve = *analysis_reserve().lock().unwrap_or_else(|e| e.into_inner());
     g.retain(|_, r| reserve.is_zero() || r.last_update.elapsed() < reserve);
+    if key.len() > MAX_KEY_BYTES {
+        // 超长 key 直接拒绝入库（调用方传进来的不是 fingerprint_key 的产物时兜底）
+        let (mode, index) = HoleRecords::new(c, v).recommend();
+        return finish_recommend(mode, index, c, v);
+    }
+    evict_oldest(&mut g, MAX_HOLE_RECORDS, |r| r.last_update);
     let records = g
         .entry(key.to_string())
         .or_insert_with(|| HoleRecords::new(c, v));
     let (mode, index) = records.recommend();
+    finish_recommend(mode, index, c, v)
+}
+
+fn finish_recommend(
+    mode: i64,
+    index: usize,
+    c: &NatFeature,
+    _v: &NatFeature,
+) -> (i64, usize, RecommandBehavior, RecommandBehavior) {
     let behaviors = behaviors_by_mode(mode);
     let (mut c_behavior, mut v_behavior) = behaviors
         .get(index)
@@ -185,6 +233,18 @@ pub(crate) fn get_recommand_behaviors(
         _ => {}
     }
     (mode, index, c_behavior, v_behavior)
+}
+
+/// 写入一条回报会话信息（审计 51：表项上限 + key 字节上限）。
+pub(crate) fn insert_report_info(sid: String, mut info: ReportInfo) {
+    if info.key.len() > MAX_KEY_BYTES {
+        info.key
+            .truncate(info.key.floor_char_boundary(MAX_KEY_BYTES));
+    }
+    let mut g = report_infos().lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|_, r| r.created.elapsed() < Duration::from_secs(60));
+    evict_oldest(&mut g, MAX_REPORT_INFOS, |r| r.created);
+    g.insert(sid, info);
 }
 
 pub(crate) fn report_success(key: &str, mode: i64, index: usize) {
@@ -254,4 +314,83 @@ pub(crate) fn get_range_ports(
         from: (port - difference - 5).max(port - max_number).max(1),
         to: (port + difference + 5).min(port + max_number).min(65535),
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feature(nat_type: &'static str, behavior: &'static str) -> NatFeature {
+        NatFeature {
+            nat_type,
+            behavior,
+            ports_difference: 0,
+            regular_ports_change: false,
+            public_network: false,
+        }
+    }
+
+    /// 审计 51：指纹 key 按**字节**限长 256（不是字符数），
+    /// 多字节字符截断后仍是合法 UTF-8。
+    #[test]
+    fn 指纹_key_按字节限长() {
+        let c = feature("EasyNAT", "BehaviorNoChange");
+        let v = c.clone();
+        let long = format!("{}:1234", "中".repeat(200)); // > 600 字节
+        let key = fingerprint_key(&c, &v, &[long], &[]);
+        assert!(key.len() <= MAX_KEY_BYTES, "按字节限长，实际 {}", key.len());
+    }
+
+    /// 审计 51：单 key 下的分数列表也要有上限（同源放大）。
+    #[test]
+    fn 单_key_分数列表有上限() {
+        let c = feature("EasyNAT", "BehaviorNoChange");
+        let v = feature("HardNAT", "BehaviorPortChanged");
+        let rec = HoleRecords::new(&c, &v);
+        assert!(
+            rec.scores.len() <= MAX_SCORES_PER_KEY,
+            "分数列表不得超过 {MAX_SCORES_PER_KEY}，实际 {}",
+            rec.scores.len()
+        );
+    }
+
+    /// 审计 51：表项上限 + 淘汰最旧 1/8（report_infos 复用同一个淘汰器）。
+    #[test]
+    fn 指纹表满时按最旧批量淘汰() {
+        let mut map = HashMap::new();
+        let base = Instant::now();
+        for i in 0..MAX_HOLE_RECORDS + 1 {
+            map.insert(
+                format!("k{i}"),
+                HoleRecords {
+                    scores: Vec::new(),
+                    last_update: base - Duration::from_secs((MAX_HOLE_RECORDS - i) as u64),
+                },
+            );
+        }
+        evict_oldest(&mut map, MAX_HOLE_RECORDS, |r| r.last_update);
+        assert_eq!(map.len(), MAX_HOLE_RECORDS + 1 - MAX_HOLE_RECORDS / 8);
+        assert!(!map.contains_key("k0"), "最旧的条目必须被淘汰");
+        assert!(
+            map.contains_key(&format!("k{MAX_HOLE_RECORDS}")),
+            "最新的条目必须保留"
+        );
+
+        // report_infos 同款淘汰（created 字段）
+        let mut infos = HashMap::new();
+        for i in 0..MAX_REPORT_INFOS + 1 {
+            infos.insert(
+                format!("sid{i}"),
+                ReportInfo {
+                    key: String::new(),
+                    mode: 0,
+                    index: 0,
+                    created: base - Duration::from_secs((MAX_REPORT_INFOS - i) as u64),
+                },
+            );
+        }
+        evict_oldest(&mut infos, MAX_REPORT_INFOS, |r| r.created);
+        assert_eq!(infos.len(), MAX_REPORT_INFOS + 1 - MAX_REPORT_INFOS / 8);
+        assert!(!infos.contains_key("sid0"));
+    }
 }

@@ -108,18 +108,28 @@ fn claimed_ports() -> &'static Mutex<HashSet<u16>> {
 }
 
 fn free_port() -> u16 {
-    for _ in 0..128 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind ephemeral")
-            .local_addr()
-            .expect("local_addr")
-            .port();
+    // 不再用 `bind("127.0.0.1:0")`：OS 分配的是动态端口段（Windows 49152–65535 /
+    // Linux 32768–60999），归还到服务端真正 bind 之间可能被并行用例的
+    // `bind(0)` 或出站临时端口抢走。从 20000..=31000 随机挑 + 持有校验。
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0)
+        ^ (std::process::id() << 16);
+    for _ in 0..512 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let port = 20_000 + (seed % 11_000) as u16; // 20000..=30999
+        let tcp = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
         let mut claimed = claimed_ports().lock().expect("claimed_ports poisoned");
         if claimed.insert(port) {
             return port;
         }
+        drop(tcp);
     }
-    panic!("试了 128 次都没有拿到未被本进程占用的端口")
+    panic!("试了 512 次都没有拿到未被本进程占用的端口")
 }
 
 /// 挑一个**TCP 和 UDP 都 bind 得上**的端口（QUIC / KCP 服务端用）。
@@ -151,14 +161,17 @@ fn free_port() -> u16 {
 /// 但这里已经把窗口从"两次函数调用之间"压缩到"同一个作用域内"，
 /// 并且从根源上去掉了"先放后抢"的写法。
 fn free_port_both() -> u16 {
-    for _ in 0..128 {
-        // TCP 先绑到 0 号，拿一个候选端口；listener **不 drop**
-        let tcp = match std::net::TcpListener::bind("127.0.0.1:0") {
+    // 候选号同样取自 20000..=31000（动态端口段之外），见 `free_port`。
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0)
+        ^ (std::process::id() << 16);
+    for _ in 0..512 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let p = 20_000 + (seed % 11_000) as u16; // 20000..=30999
+        let tcp = match std::net::TcpListener::bind(("127.0.0.1", p)) {
             Ok(l) => l,
-            Err(_) => continue,
-        };
-        let p = match tcp.local_addr() {
-            Ok(a) => a.port(),
             Err(_) => continue,
         };
 
@@ -185,7 +198,7 @@ fn free_port_both() -> u16 {
         drop(udp);
         return p;
     }
-    panic!("试了 128 次都没拿到 TCP/UDP 都能 bind 的端口")
+    panic!("试了 512 次都没拿到 TCP/UDP 都能 bind 的端口")
 }
 
 /// 带标签的回显服务：回 `{tag}:` + 收到的内容。

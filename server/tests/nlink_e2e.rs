@@ -80,14 +80,31 @@ fn claimed_ports() -> &'static Mutex<HashSet<u16>> {
 }
 
 /// TCP / UDP 都空闲的端口（QUIC 与"敲门 + 端口"用例要用）。
+///
+/// 从 20000..=31000 里随机挑候选，而**不是** `bind("127.0.0.1:0")`：
+/// 后者由 OS 从动态端口段分配（Windows 49152–65535、Linux 32768–60999）。
+/// 归还之后到服务端真正 bind 之间有一个空窗，同进程里并行的其它用例
+/// （`start_server` / `echo_service` 的 `bind(0)`、客户端出站连接的临时端口）
+/// 可能把同一个号抢走 ⇒ 服务端注册代理时报 `监听 127.0.0.1:xxxxx 失败`
+/// （实测撞过：56149 / 56150 两条续传用例同时红）。
+/// 20000–31000 在两个系统的动态端口段之外，再配合 `claimed_ports` 本进程内不重复发放。
 fn free_port() -> u16 {
-    for _ in 0..128 {
-        let tcp = match std::net::TcpListener::bind("127.0.0.1:0") {
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0)
+        ^ (std::process::id() << 16);
+    for _ in 0..512 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let port = 20_000 + (seed % 11_000) as u16; // 20000..=30999
+        {
+            let g = claimed_ports().lock().expect("ports");
+            if g.contains(&port) {
+                continue;
+            }
+        }
+        let tcp = match std::net::TcpListener::bind(("127.0.0.1", port)) {
             Ok(l) => l,
-            Err(_) => continue,
-        };
-        let port = match tcp.local_addr() {
-            Ok(a) => a.port(),
             Err(_) => continue,
         };
         let udp = match std::net::UdpSocket::bind(("127.0.0.1", port)) {

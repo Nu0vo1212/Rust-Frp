@@ -870,4 +870,42 @@ mod tests {
         );
         assert_eq!(called.load(Ordering::SeqCst), 0, "handler 不得被调用");
     }
+    /// 审计 56 / H6：NLink QUIC 的 connect_with_alpn 同样贯通证书校验；
+    /// verify=true 拒绝自签证书，verify=false 放行；显式本地绑定生效。
+    #[tokio::test]
+    async fn 证书校验贯通_nlink_QUIC_且本地绑定生效() {
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let ep = listen_with_alpn(&addr, crate::nlink::ALPN)
+            .await
+            .expect("监听");
+        let server = ep.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            while let Some(inc) = ep.accept().await {
+                let _ = inc.await;
+            }
+        });
+
+        let r = connect_with_timeout_alpn(
+            &server,
+            None,
+            crate::nlink::ALPN,
+            true,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(r.is_err(), "verify=true 必须拒绝自签证书");
+
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let (cli_ep, _conn) = connect_with_timeout_alpn(
+            &server,
+            Some(bind),
+            crate::nlink::ALPN,
+            false,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("verify=false 应放行：{e:#}"));
+        assert_eq!(cli_ep.local_addr().unwrap().ip(), bind.ip());
+        server_task.abort();
+    }
 }

@@ -86,6 +86,14 @@ impl ServerLink {
         //   `quic = true` 会由 `ClientNLink::from_config` 隐式补上 CAP_QUIC，
         //   0.7.0 这里查裸列表，导致只写 `quic = true` 时静默走 TCP。
         let nlink_quic = nlink_quic_requested(&cfg);
+        // 审计 56：proxyURL 走的是 TCP 代理（net_proxy），QUIC 跑在 UDP 上，
+        // 两者组合此前被静默忽略 —— 既让代理形同虚设，也是代理绕过。
+        // 标准 QUIC 与 NLink QUIC 两条路径都明确报错。
+        if (nlink_quic || is_quic(&cfg.transport_protocol)) && !cfg.proxy_url.trim().is_empty() {
+            anyhow::bail!(
+                "transport.proxyURL 与 QUIC 传输不兼容（代理仅支持 TCP），请改用 tcp 传输或去掉 proxyURL"
+            );
+        }
         let quic = if nlink_quic {
             // NLink QUIC 是**增强路径**：失败必须回退到 TCP，而不是让整个
             // 会话失败。用户配了 quic=true 但 UDP 被防火墙挡住时，TCP
@@ -95,8 +103,9 @@ impl ServerLink {
             let verify = cfg.tls_verify_server_cert;
             let attempt = async {
                 let addr = nlink_quic_server_addr(&cfg).await?;
+                let bind = quic_local_bind(&cfg, addr)?;
                 let (endpoint, conn) =
-                    frp::quic::connect_with_alpn(&addr, None, nfrp_common::nlink::ALPN, verify)
+                    frp::quic::connect_with_alpn(&addr, bind, nfrp_common::nlink::ALPN, verify)
                         .await?;
                 Ok::<_, anyhow::Error>((addr, endpoint, conn))
             }
@@ -115,8 +124,9 @@ impl ServerLink {
             }
         } else if is_quic(&cfg.transport_protocol) {
             let addr = quic_server_addr(&cfg).await?;
+            let bind = quic_local_bind(&cfg, addr)?;
             let (endpoint, conn) =
-                frp::quic::connect(&addr, None, cfg.tls_verify_server_cert).await?;
+                frp::quic::connect(&addr, bind, cfg.tls_verify_server_cert).await?;
             info!(%addr, "QUIC 传输已建立");
             Some((endpoint, conn))
         } else {
@@ -223,6 +233,29 @@ pub(crate) fn spawn_quic_migrator(link: std::sync::Weak<ServerLink>, cfg: Arc<Cl
     });
 }
 
+/// 审计 56：QUIC 的本地出口绑定（`connectServerLocalIP`）。
+///
+/// 与 TCP 路径同口径：接受 `IP` 或 `IP:端口`（端口缺省 0），
+/// 协议族必须与远端一致。结果直接交给 quinn 的 `Endpoint::client(bind)`。
+pub(crate) fn quic_local_bind(
+    cfg: &ClientConfig,
+    remote: std::net::SocketAddr,
+) -> Result<Option<std::net::SocketAddr>> {
+    let raw = cfg.connect_server_local_ip.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let local = crate::dial::parse_local_bind(raw)?;
+    match (local, remote) {
+        (std::net::SocketAddr::V4(_), std::net::SocketAddr::V4(_))
+        | (std::net::SocketAddr::V6(_), std::net::SocketAddr::V6(_)) => {}
+        _ => anyhow::bail!(
+            "connectServerLocalIP 与远端地址的协议族不一致：本地是 {local}，远端是 {remote}"
+        ),
+    }
+    Ok(Some(local))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +281,53 @@ mod tests {
         assert!(
             !nlink_quic_requested(&cfg),
             "显式关掉 quic 时即使 features 里写了也不应尝试"
+        );
+    }
+
+    /// 审计 56：QUIC 支持 connectServerLocalIP 绑定；协议族不一致明确报错。
+    #[test]
+    fn quic_本地出口绑定() {
+        let mut cfg = ClientConfig::default();
+        let remote_v4: std::net::SocketAddr = "1.2.3.4:7000".parse().unwrap();
+        let remote_v6: std::net::SocketAddr = "[::1]:7000".parse().unwrap();
+
+        assert_eq!(quic_local_bind(&cfg, remote_v4).unwrap(), None);
+        cfg.connect_server_local_ip = "127.0.0.1".into();
+        assert_eq!(
+            quic_local_bind(&cfg, remote_v4).unwrap(),
+            Some("127.0.0.1:0".parse().unwrap())
+        );
+        cfg.connect_server_local_ip = "10.0.0.1:12345".into();
+        assert_eq!(
+            quic_local_bind(&cfg, remote_v4).unwrap(),
+            Some("10.0.0.1:12345".parse().unwrap())
+        );
+        assert!(
+            quic_local_bind(&cfg, remote_v6).is_err(),
+            "协议族不一致必须报错"
+        );
+        cfg.connect_server_local_ip = "::1".into();
+        assert_eq!(
+            quic_local_bind(&cfg, remote_v6).unwrap(),
+            Some("[::1]:0".parse().unwrap())
+        );
+        cfg.connect_server_local_ip = "not-an-ip".into();
+        assert!(quic_local_bind(&cfg, remote_v4).is_err());
+    }
+
+    /// 审计 56：proxyURL 与 QUIC 组合必须明确报错（不允许静默绕过代理）。
+    #[tokio::test]
+    async fn QUIC_与_proxyURL_组合必须明确报错() {
+        let mut cfg = ClientConfig::default();
+        cfg.transport_protocol = "quic".into();
+        cfg.proxy_url = "http://127.0.0.1:1080".into();
+        let e = ServerLink::open(Arc::new(cfg), None)
+            .await
+            .err()
+            .expect("必须报错");
+        assert!(
+            e.to_string().contains("proxyURL 与 QUIC 传输不兼容"),
+            "{e:#}"
         );
     }
 }

@@ -121,7 +121,7 @@ async fn dial_server(cfg: &ClientConfig, addr: std::net::SocketAddr) -> Result<T
 ///
 /// 带方括号的 IPv6（`[::1]:0`）与裸 IPv6（`::1`，按整个字符串当地址解析、
 /// 端口 0）都认；解析不出来就报错，不做猜测。
-fn parse_local_bind(raw: &str) -> Result<std::net::SocketAddr> {
+pub(crate) fn parse_local_bind(raw: &str) -> Result<std::net::SocketAddr> {
     let s = raw.trim();
     if s.is_empty() {
         return Err(anyhow!("connectServerLocalIP 是空串"));

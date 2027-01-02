@@ -500,7 +500,11 @@ pub(crate) fn 配了用户名就必须带对的凭证() {
 #[tokio::test]
 pub(crate) async fn pprof_默认关闭时返回_404() {
     let hub = hub_with(ProxyTable::default());
-    let resp = decide_over_raw(hub, "GET /debug/pprof/profile HTTP/1.1\r\nHost: x\r\n\r\n").await;
+    let resp = decide_over_raw(
+        hub,
+        "GET /debug/pprof/profile HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    )
+    .await;
     assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
     assert!(resp.contains("pprof disabled"), "{resp}");
 }
@@ -513,7 +517,7 @@ pub(crate) async fn pprof_windows_启用时明确返回_501() {
     let hub = hub_with_cfg(ProxyTable::default(), cfg);
     let resp = decide_over_raw(
         hub,
-        "GET /debug/pprof/profile?seconds=1 HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /debug/pprof/profile?seconds=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
     )
     .await;
     assert!(resp.starts_with("HTTP/1.1 501"), "{resp}");
@@ -570,4 +574,64 @@ pub(crate) fn 客户端面板渲染注册状态与空列表说明() {
         page.contains("[[proxies]]"),
         "空列表必须给出可执行的说明，而不是一片空白"
     );
+}
+
+/// 审计 31：Host 校验按实际监听地址决定（防 DNS rebinding）。
+#[test]
+fn host_校验按监听地址区分() {
+    use nfrp_common::config::WebServerConfig;
+
+    let loopback = WebServerConfig {
+        addr: "127.0.0.1".into(),
+        ..Default::default()
+    };
+    let lan = WebServerConfig {
+        addr: "0.0.0.0".into(),
+        ..Default::default()
+    };
+    let escape = WebServerConfig {
+        addr: "127.0.0.1".into(),
+        allow_non_loopback_host: true,
+        ..Default::default()
+    };
+
+    let allowed = |cfg: &WebServerConfig, host: &str| {
+        let r = req(&format!("GET /api/status HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+        super::serve::host_allowed(cfg, &r)
+    };
+
+    // 回环监听：只认回环 Host（带端口 / 大小写 / IPv6 方括号）
+    assert!(allowed(&loopback, "127.0.0.1:7400"));
+    assert!(allowed(&loopback, "LOCALHOST:7400"));
+    assert!(allowed(&loopback, "[::1]:7400"));
+    assert!(!allowed(&loopback, "evil.com"));
+    assert!(!allowed(&loopback, "192.168.1.10:7400"));
+
+    // 非回环监听：回环 + 字面 IP + 绑定主机名，拒绝任意域名
+    assert!(allowed(&lan, "127.0.0.1:7400"));
+    assert!(allowed(&lan, "192.168.1.10:7400"));
+    assert!(!allowed(&lan, "evil.com:7400"));
+
+    // 绑定到具体非回环 IP
+    let bind = WebServerConfig {
+        addr: "192.168.1.10".into(),
+        ..Default::default()
+    };
+    assert!(allowed(&bind, "192.168.1.10:7400"));
+    assert!(allowed(&bind, "localhost"));
+
+    // 逃生开关：显式放行额外 Host
+    assert!(allowed(&escape, "evil.com"));
+
+    // HTTP/1.0 缺失 Host：放行（鉴权与 CSRF 仍生效）
+    let r = req("GET /api/status HTTP/1.0\r\n\r\n");
+    assert!(super::serve::host_allowed(&loopback, &r));
+
+    // 多个 Host 头一律拒绝
+    let r = req("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: evil.com\r\n\r\n");
+    assert!(!super::serve::host_allowed(&loopback, &r));
+
+    // 非法 Host 格式
+    assert!(!allowed(&loopback, "::1"));
+    assert!(!allowed(&loopback, "127.0.0.1:abc"));
 }

@@ -651,6 +651,19 @@ pub struct WebServerConfig {
     #[serde(default)]
     pub allow_insecure_remote: bool,
 
+    /// 审计 31：显式放行额外的 `Host` 头（反代 / 自定义域名的逃生开关）。
+    ///
+    /// 默认按实际监听地址判定允许的 Host：回环监听只认回环 Host；
+    /// 非回环监听认"回环 + 字面 IP + 绑定主机名 / 本机主机名"；其余 403。
+    #[serde(
+        default,
+        alias = "allowNonLoopbackHost",
+        alias = "AllowNonLoopbackHost",
+        alias = "ALLOWNONLOOPBACKHOST",
+        alias = "allow_non_loopback_host"
+    )]
+    pub allow_non_loopback_host: bool,
+
     /// 静态资源目录（官方 frpc 的 `webServer.assetsDir`）。
     ///
     /// 官方支持、nfrp **未实现**：声明它只是为了"官方配置能解析通过"——
@@ -709,6 +722,7 @@ impl Default for WebServerConfig {
             user: String::new(),
             password: String::new(),
             allow_insecure_remote: false,
+            allow_non_loopback_host: false,
             assets_dir: String::new(),
             pprof_enable: false,
             tls: WebTlsConfig::default(),

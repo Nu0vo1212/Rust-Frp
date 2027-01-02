@@ -171,6 +171,19 @@ pub(crate) async fn decide(hub: &Arc<Hub>, req: &http1::Request, peer: SocketAdd
         return Decision::text(200, "text/plain; charset=utf-8", "ok\n");
     }
 
+    // 审计 31：Host 校验（防 DNS rebinding）。健康探针不受此限。
+    if !host_allowed(&hub.cfg.web_server, req) {
+        debug!(%peer, host = ?req.headers_all("host"), "拒绝非法 Host 头");
+        return Decision::text(
+            403,
+            CT_JSON,
+            err_body(
+                "forbidden",
+                "Host 不在允许列表（仅回环地址或绑定地址可访问面板）",
+            ),
+        );
+    }
+
     if let Some(body) = auth_failure(hub, req) {
         return Decision::text(401, CT_JSON, body);
     }
@@ -335,6 +348,93 @@ pub(crate) fn origin_is_local(origin: &str) -> bool {
         host_port.split(':').next().unwrap_or(host_port)
     };
     host.eq_ignore_ascii_case("localhost") || nfrp_common::util::is_loopback_addr(host)
+}
+
+/// 审计 31：从 `Host` 头里取出主机名（去端口、去 IPv6 方括号、转小写）。
+///
+/// 非法格式（裸 IPv6、空主机名、非法端口）一律返回 `None`。
+pub(crate) fn host_name(host: &str) -> Option<String> {
+    let h = host.trim();
+    if h.is_empty() {
+        return None;
+    }
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let addr = &rest[..end];
+        let after = &rest[end + 1..];
+        if !after.is_empty() && !after.starts_with(':') {
+            return None;
+        }
+        addr
+    } else if h.matches(':').count() > 1 {
+        // HTTP/1.1 要求 IPv6 字面量带方括号
+        return None;
+    } else {
+        match h.rsplit_once(':') {
+            Some((name, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                name
+            }
+            None => h,
+        }
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
+/// 审计 31：按**实际监听地址**判定 `Host` 是否允许（防 DNS rebinding）。
+///
+/// * 绑 `127.0.0.1` / `::1` / `localhost`：只认回环 Host；
+/// * 绑非回环：认回环 + 任意字面 IP（LAN 访问）+ 绑定主机名 + 本机主机名；
+/// * `allowNonLoopbackHost = true`：显式放行任意 Host（反代逃生开关）。
+///
+/// 缺失 `Host`（HTTP/1.0）放行：没有可 rebinding 的主机名，鉴权与 CSRF
+/// 防线仍然生效。多个 `Host` 头一律拒绝。
+pub(crate) fn host_allowed(
+    cfg: &nfrp_common::config::WebServerConfig,
+    req: &http1::Request,
+) -> bool {
+    if cfg.allow_non_loopback_host {
+        return true;
+    }
+    let hosts = req.headers_all("host");
+    if hosts.len() > 1 {
+        return false;
+    }
+    let Some(raw) = hosts.first() else {
+        return true;
+    };
+    let Some(name) = host_name(raw) else {
+        return false;
+    };
+
+    let is_loopback = name == "localhost" || nfrp_common::util::is_loopback_addr(&name);
+    let bind = cfg
+        .addr
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let bind_is_loopback =
+        bind.eq_ignore_ascii_case("localhost") || nfrp_common::util::is_loopback_addr(bind);
+
+    if bind_is_loopback {
+        return is_loopback;
+    }
+    if is_loopback || name.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    if name == bind.to_ascii_lowercase() {
+        return true;
+    }
+    let local_host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    !local_host.is_empty() && name == local_host
 }
 
 /// `Some(响应体)` 表示鉴权没过。

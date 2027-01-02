@@ -593,9 +593,10 @@ fn spawn_knock_probe(
 /// 数据连接可能在放行记录落库之前就被检查 → 合法用户被拒。这里给同一
 /// `(ip, port)` 的在途敲门挂一个通知：数据连接发现自己在"待敲"状态时先等
 /// 这次敲门出结果（最多 2s），再重新判定。
-fn pending_knocks() -> &'static Mutex<HashMap<(IpAddr, u16), Arc<watch::Sender<bool>>>> {
-    static PENDING: OnceLock<Mutex<HashMap<(IpAddr, u16), Arc<watch::Sender<bool>>>>> =
-        OnceLock::new();
+type PendingKnocks = Mutex<HashMap<(IpAddr, u16), Arc<watch::Sender<bool>>>>;
+
+fn pending_knocks() -> &'static PendingKnocks {
+    static PENDING: OnceLock<PendingKnocks> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

@@ -8,6 +8,20 @@ pub(crate) const MAX_KEY_BYTES: usize = 256;
 /// 单个 key 下的分数列表长度上限（HoleRecords.scores）。
 pub(crate) const MAX_SCORES_PER_KEY: usize = 32;
 
+/// 取不超过 `max` 字节的最大字符边界（按字节截断字符串用）。
+///
+/// 不用 `str::floor_char_boundary`：它 1.91 才稳定，项目 MSRV 是 1.89。
+fn floor_char_boundary(s: &str, max: usize) -> usize {
+    if max >= s.len() {
+        return s.len();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 /// 批量淘汰最旧的 `EVICT_BATCH` 条（审计 51）。
 ///
 /// 两道防线：`retain` 按 TTL 清过期，这里按 `last_update` / `created`
@@ -174,7 +188,7 @@ pub(crate) fn fingerprint_key(
     );
     // 审计 51：按**字节**限长（不是字符数）—— NAT 特征字段来自客户端
     if key.len() > MAX_KEY_BYTES {
-        key.truncate(key.floor_char_boundary(MAX_KEY_BYTES));
+        key.truncate(floor_char_boundary(&key, MAX_KEY_BYTES));
     }
     key
 }
@@ -239,7 +253,7 @@ fn finish_recommend(
 pub(crate) fn insert_report_info(sid: String, mut info: ReportInfo) {
     if info.key.len() > MAX_KEY_BYTES {
         info.key
-            .truncate(info.key.floor_char_boundary(MAX_KEY_BYTES));
+            .truncate(floor_char_boundary(&info.key, MAX_KEY_BYTES));
     }
     let mut g = report_infos().lock().unwrap_or_else(|e| e.into_inner());
     g.retain(|_, r| r.created.elapsed() < Duration::from_secs(60));

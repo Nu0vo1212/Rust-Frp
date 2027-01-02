@@ -1004,7 +1004,7 @@ fn 响应侧_chunked_identity_不得被判为可安全分帧() {
 /// 审计 8：上游响应 Content-Length 非法（如 `abc`）时，不转发响应体、
 /// 关闭访客连接与上游工作连接、记 debug 日志（而不是当成 0 并继续 keep-alive）。
 #[tokio::test]
-async fn 上游非法_Content_Length_不转发响应体并关闭双端() {
+async fn 上游非法_content_length_不转发响应体并关闭双端() {
     let registry = Arc::new(Registry::unlimited());
     let client = dummy_client("run-bad-cl");
     let (up_srv, mut up_cli) = duplex(64 * 1024);

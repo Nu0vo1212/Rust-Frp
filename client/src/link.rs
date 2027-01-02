@@ -317,10 +317,12 @@ mod tests {
 
     /// 审计 56：proxyURL 与 QUIC 组合必须明确报错（不允许静默绕过代理）。
     #[tokio::test]
-    async fn QUIC_与_proxyURL_组合必须明确报错() {
-        let mut cfg = ClientConfig::default();
-        cfg.transport_protocol = "quic".into();
-        cfg.proxy_url = "http://127.0.0.1:1080".into();
+    async fn quic_与_proxy_url_组合必须明确报错() {
+        let cfg = ClientConfig {
+            transport_protocol: "quic".into(),
+            proxy_url: "http://127.0.0.1:1080".into(),
+            ..Default::default()
+        };
         let e = ServerLink::open(Arc::new(cfg), None)
             .await
             .err()

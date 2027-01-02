@@ -452,10 +452,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         });
 
-        let mut cfg = ClientConfig::default();
-        cfg.server_addr = "127.0.0.1".into();
-        cfg.server_port = addr.port();
-        cfg.websocket_enable = true;
+        let cfg = ClientConfig {
+            server_addr: "127.0.0.1".into(),
+            server_port: addr.port(),
+            websocket_enable: true,
+            ..Default::default()
+        };
         let mut stream = raw_connect(&cfg).await.expect("ws 升级必须成功");
         stream.write_all(b"ping").await.unwrap();
         let mut reply = [0u8; 4];

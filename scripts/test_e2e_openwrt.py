@@ -162,8 +162,8 @@ class TestRunCommands(unittest.TestCase):
         self.assertEqual(args[-1], "sleep infinity")
 
     def test_check_versions_judgement(self):
-        good = subprocess.CompletedProcess([], 0, stdout="0.71.0\n", stderr="")
-        bad = subprocess.CompletedProcess([], 0, stdout="frpc version 0.71.0\n", stderr="")
+        good = subprocess.CompletedProcess([], 0, stdout="0.73.0\n", stderr="")
+        bad = subprocess.CompletedProcess([], 0, stdout="frpc version 0.73.0\n", stderr="")
         with mock.patch.object(e2e, "dexec", side_effect=[good, bad]), \
              mock.patch.object(e2e, "report") as rep:
             e2e.check_versions()

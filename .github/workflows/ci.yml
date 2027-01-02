@@ -229,7 +229,7 @@ jobs:
           python3 scripts/e2e_oidc.py --bin-dir target/release
         timeout-minutes: 8
 
-      # 反向互通：官方 frps 0.71.0 + nfrp frpc，tcp / http 各一条。
+      # 反向互通：官方 frps 0.73.0 + nfrp frpc，tcp / http 各一条。
       # 下载失败必须红，不允许 SKIP 后当通过。
       - name: official frps <-> nfrp frpc interop
         run: python3 scripts/e2e_interop_reverse.py --bin-dir target/release
@@ -239,7 +239,7 @@ jobs:
       # 与上面的单方向冒烟不同，它把「与官方一致」量化成一份 JSON 报告，
       # 未登记的差异直接红灯（已登记的差异与理由在
       # scripts/upstream-diff-whitelist.json 里逐条写着）。
-      - name: upstream differential (official frp 0.71.0)
+      - name: upstream differential (official frp 0.73.0)
         run: python3 scripts/upstream_diff.py --bin-dir target/release
         timeout-minutes: 15
 
@@ -466,7 +466,7 @@ jobs:
               || { echo "$b 既不是静态也不是 musl 动态: $F"; exit 1; }
           done
 
-      - name: qemu 冒烟（frps/frpc -v 必须是裸 0.71.0）
+      - name: qemu 冒烟（frps/frpc -v 必须是裸 0.73.0）
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -498,7 +498,7 @@ jobs:
           for b in nfrp-server nfrp-client; do
             V=$("$QEMU" -L "$SYSROOT" "$D/$b" -v)
             echo "$b -v -> [$V]"
-            test "$V" = "0.71.0" || { echo "-v 必须输出裸 0.71.0"; exit 1; }
+            test "$V" = "0.73.0" || { echo "-v 必须输出裸 0.73.0"; exit 1; }
           done
 
       - name: upload mips artifacts

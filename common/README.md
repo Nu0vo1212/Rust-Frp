@@ -12,7 +12,7 @@
 
 [NFrp](https://github.com/Nu0vo1212/Rust-Frp) 是 [fatedier/frp](https://github.com/fatedier/frp)
 的 Rust 重实现，**完整兼容官方 wire protocol v1 与 v2**
-（与官方 `frps` / `frpc` v0.71.0 实测互通）。
+（与官方 `frps` / `frpc` v0.73.0 实测互通）。
 
 整个项目由两个可执行文件 + 本库组成：
 
@@ -91,7 +91,7 @@ assert_eq!(key.len(), 16); // AES-128
 
 ## 兼容性
 
-* 与官方 frp **0.71.0** 实测互通（v1 / v2 双版本）
+* 与官方 frp **0.73.0** 实测互通（v1 / v2 双版本）
 * Windows / Linux 行为一致（平台特定代码全部在 `cfg` 之下）
 * MSRV：**1.89**
 * CI 里 `cargo audit` 作为门禁，依赖 CVE 会被拦下

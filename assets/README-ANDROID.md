@@ -3,7 +3,7 @@
 NFrp 的 frps / frpc 交叉编译到 Android 的产物 可以直接跑在 Termux 云手机
 MuMu 这类模拟器 也可以塞进自己的 App 里当内置穿透
 
-版本 **0.7.12** `-v` 输出的兼容标识仍是裸 `0.71.0` 与桌面版完全一致
+版本 **0.7.12** `-v` 输出的兼容标识仍是裸 `0.73.0` 与桌面版完全一致
 
 ## 包内结构
 
@@ -24,7 +24,7 @@ adb shell chmod +x /data/local/tmp/frpc
 adb shell /data/local/tmp/frpc -v
 ```
 
-`-v` 应该输出裸 `0.71.0` 这一行就是兼容标识
+`-v` 应该输出裸 `0.73.0` 这一行就是兼容标识
 
 配置文件格式与桌面版完全一样 参考同仓库 `assets/frpc.toml`
 

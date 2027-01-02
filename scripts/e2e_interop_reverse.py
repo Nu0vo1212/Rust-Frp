@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""反向互通 e2e：**官方 frps 0.71.0** + **nfrp-client**（真二进制、真后端）。
+"""反向互通 e2e：**官方 frps 0.73.0** + **nfrp-client**（真二进制、真后端）。
 
 与 `e2e_openwrt.py --official-interop-only` 的区别：
     那一项验的是「官方 frpc → NFrp frps」；本脚本验反方向
     「官方 frps → NFrp frpc」，README 互通表里的第二行就在这里落地。
 
 做什么：
-    1) 下载官方 frp 0.71.0 的 frps（按平台选 windows_amd64.zip /
+    1) 下载官方 frp 0.73.0 的 frps（按平台选 windows_amd64.zip /
        linux_amd64.tar.gz，另支持 darwin），带 sha256 校验与 3 次重试；
     2) 起官方 frps（token + 随机 bind_port 20000-45000 + 随机 vhost端口）；
     3) nfrp-client 连上去，跑一条 tcp、一条 http；
@@ -15,7 +15,7 @@
 
 sha256 的诚实说明：
     官方 Release 是否提供校验和文件取决于版本。脚本会先试
-    `frp_sha256_checksums.txt` / `frp_0.71.0_checksums.txt`；拿到就按官方值
+    `frp_sha256_checksums.txt` / `frp_0.73.0_checksums.txt`；拿到就按官方值
     校验。拿不到时**不伪造**一个「已验证」的哈希，而是首次下载把实际 sha256
     记到缓存目录的 `.sha256` 旁路文件（TOFU：trust on first use），后续下载
     都与该记录比对。日志里会明确标注这次是「官方校验和」还是「本地 TOFU」。
@@ -59,7 +59,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
-OFFICIAL_VERSION = "0.71.0"
+OFFICIAL_VERSION = "0.73.0"
 TOKEN = "interop-reverse-token"
 CACHE_DIR = ROOT / "tmp" / "interop-cache"
 RESULTS: list[tuple[str, bool, str]] = []
@@ -433,7 +433,7 @@ def run_case(name: str, work: Path, client: Path, bind_port: int, proxies: str, 
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="反向互通：官方 frps 0.71.0 + nfrp-client（tcp / http 各一条隧道）"
+        description="反向互通：官方 frps 0.73.0 + nfrp-client（tcp / http 各一条隧道）"
     )
     ap.add_argument("--bin-dir", help="nfrp-client 所在目录（默认自动查找）")
     ap.add_argument("--workdir", help="工作目录（日志落这里；默认临时目录）")
@@ -471,7 +471,7 @@ def main() -> int:
     frps = extract_frps(archive, kind, work)
     print(f"官方 frps：{frps}")
 
-    # 确认拿到的是 0.71.0，而不是别的版本 / 别的二进制
+    # 确认拿到的是 0.73.0，而不是别的版本 / 别的二进制
     vp = subprocess.run([str(frps), "-v"], capture_output=True, text=True,
                         encoding="utf-8", errors="replace")
     version_text = (vp.stdout or vp.stderr).strip()

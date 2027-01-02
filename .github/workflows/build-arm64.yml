@@ -80,7 +80,7 @@ jobs:
           P=$(qemu-aarch64-static "$D/nfrp-server" -v)
           echo "server -v -> $P"
           echo "$P" | grep -q '^0\.71\.0$' \
-            || { echo "-v 必须输出裸协议版本 0.71.0（对齐官方 frp）"; exit 1; }
+            || { echo "-v 必须输出裸协议版本 0.73.0（对齐官方 frp）"; exit 1; }
 
           qemu-aarch64-static "$D/nfrp-client" -V | grep -qE '^nfrp-client [0-9]+\.[0-9]+\.' \
             || { echo "client -V 输出不对"; exit 1; }

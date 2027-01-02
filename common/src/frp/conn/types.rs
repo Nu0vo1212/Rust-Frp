@@ -666,7 +666,7 @@ pub(crate) fn take_frame(buf: &mut Vec<u8>) -> Result<Option<(u16, Vec<u8>)>> {
 
 /// 构造登录消息（两套协议共用）。
 ///
-/// `version` 必须是**官方的裸版本号**（如 `0.71.0`），不能带 `nfrp/` 之类
+/// `version` 必须是**官方的裸版本号**（如 `0.73.0`），不能带 `nfrp/` 之类
 /// 的前缀：第三方 frps 与面板会解析这个字段，不认识的写法可能直接被判为
 /// "不支持的客户端版本"。
 pub(crate) fn build_login(

@@ -97,7 +97,7 @@ cargo test --workspace                     # 1077 个测试通过
 4. 端到端冒烟，含四个真二进制 e2e：
    `e2e_vhost_crypto.py`（加密压缩矩阵）、`e2e_ssh_gateway.py`（SSH 网关数据面）、
    `e2e_oidc.py`（自建 IdP + RS256 验签）、
-   `e2e_interop_reverse.py`（官方 frps 0.71.0 + nfrp frpc，tcp / http）
+   `e2e_interop_reverse.py`（官方 frps 0.73.0 + nfrp frpc，tcp / http）
 5. 文档生成物漂移拦截：`sync_nlink_doc.py --check`
 6. 文档数字一致性：`check-docs-consistency.py --test-output`（读 test job 报告，
    不重跑测试；版本号 + 真实测试总数 + 按平台的 ignored 数）

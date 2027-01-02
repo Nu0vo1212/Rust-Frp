@@ -14,7 +14,7 @@
 //! | 控制通道加密 | AES-128-CFB（PBKDF2-SHA1 派生密钥，登录后生效） | AES-256-GCM（HKDF-SHA256 派生，每帧 AEAD） |
 //! | 消息体 | **同一份 JSON**（两套协议共用字段名） | 同左 |
 //!
-//! 关键事实：**官方 frpc/frps 到 v0.71.0 为止的默认线协议仍然是 v1**
+//! 关键事实：**官方 frpc/frps 到 v0.73.0 为止的默认线协议仍然是 v1**
 //! （`pkg/config/v1/client.go`：`WireProtocol = util.EmptyOr(..., "v1")`）。
 //! 所以只实现 v2 等于"和原版 frp 默认配置连不上" —— 这也是 NFrp 之前
 //! 连不上樱花等第三方 frps 的根因。现在两套都实现，默认走 v1。
@@ -153,7 +153,7 @@ impl std::str::FromStr for WireVersion {
 ///    否则对方会当我们在跑远古版本（NetTool 里的樱花、OpenFrp 都是这套逻辑）。
 /// 2. **线协议对拍基准**。`client/src/main.rs` 里那条金标准测试就是拿
 ///    v0.71.0 真实发出的 `NewProxy` 报文逐字节比对的。
-pub const FRP_WIRE_VERSION: &str = "0.71.0";
+pub const FRP_WIRE_VERSION: &str = "0.73.0";
 
 #[cfg(test)]
 mod tests {

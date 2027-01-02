@@ -23,7 +23,7 @@
 
     # 加一个官方 frps 作对照（前端仍是 nfrp-client）
     python3 scripts/bench_mem.py --nfrp-bin-dir target/release \
-        --official-frps /opt/frp_0.71.0_linux_amd64/frps
+        --official-frps /opt/frp_0.73.0_linux_amd64/frps
 
     # 重复 5 次取中位数，保留日志
     python3 scripts/bench_mem.py --nfrp-bin-dir target/release --repeat 5 --keep

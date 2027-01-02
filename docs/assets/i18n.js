@@ -44,7 +44,7 @@ const I18N = {
     't-nlink': 'NLink v1 协议',
 
     /* ---- home hero ---- */
-    'hero-badge': 'v0.7.12 · 与 frp 0.71.0 实测互通',
+    'hero-badge': 'v0.7.12 · 与 frp 0.73.0 实测互通',
     'hero-title-1': '把内网服务',
     'hero-title-2': '安全地',
     'hero-title-3': '带到公网',
@@ -62,7 +62,7 @@ const I18N = {
     /* ---- why ---- */
     'h-why': '为什么用它',
     'why1-t': '零配置互通',
-    'why1-d': '与官方 frps / frpc 0.71.0 实测互通。默认走 v1，与服务端默认值一致，官方客户端不用改一个字段就能连上。',
+    'why1-d': '与官方 frps / frpc 0.73.0 实测互通。默认走 v1，与服务端默认值一致，官方客户端不用改一个字段就能连上。',
     'why2-t': '内存占用低一个数量级',
     'why2-d': '同负载下 Go 版 frps 为 28.8 至 31.8 MB，NFrp 约 3.5 MB。单文件部署，无运行时依赖。',
     'why3-t': '按安全产品的标准做',
@@ -109,8 +109,8 @@ const I18N = {
     'inst-ver-d': 'crates.io 上的版本与本页 Release 的版本相互独立。比如 Release 是 v0.7.8 而 crates.io 上的构建可能更早，因为 crates.io 不允许重发同一版本号，连修个 README 也得升版本。功能以 Release 为准。',
     'inst-h3': '方式三：从源码构建',
     'inst-h4': '验证安装',
-    'inst-v-t': '-v 为什么输出 0.71.0',
-    'inst-v-d': '这是刻意的。很多管理面板会读 -v 判断对端版本，输出成 0.71.0 才会被当成正常的 frp 对待。要看 NFrp 自己的版本用 -V。',
+    'inst-v-t': '-v 为什么输出 0.73.0',
+    'inst-v-d': '这是刻意的。很多管理面板会读 -v 判断对端版本，输出成 0.73.0 才会被当成正常的 frp 对待。要看 NFrp 自己的版本用 -V。',
 
     /* ---- quick start ---- */
     'qs-title': '快速开始',
@@ -187,7 +187,7 @@ const I18N = {
     'nav-nlink': 'NLink v1 Protocol',
     't-nlink': 'NLink v1 Protocol',
 
-    'hero-badge': 'v0.7.12 · verified against frp 0.71.0',
+    'hero-badge': 'v0.7.12 · verified against frp 0.73.0',
     'hero-title-1': 'Bring internal services ',
     'hero-title-2': 'to the public',
     'hero-title-3': ' safely',
@@ -203,7 +203,7 @@ const I18N = {
 
     'h-why': 'Why use it',
     'why1-t': 'Zero-config interoperability',
-    'why1-d': 'Verified against frps and frpc 0.71.0. v1 is the default, matching the official default, so an official client connects without touching a single field.',
+    'why1-d': 'Verified against frps and frpc 0.73.0. v1 is the default, matching the official default, so an official client connects without touching a single field.',
     'why2-t': 'An order of magnitude less memory',
     'why2-d': 'The Go frps uses 28.8 to 31.8 MB under the same load; NFrp uses about 3.5 MB. Single binary, no runtime dependencies.',
     'why3-t': 'Built to security-product standards',
@@ -248,8 +248,8 @@ const I18N = {
     'inst-ver-d': 'The crates.io version and the Release version on this page are separate. A Release may be v0.7.8 while the crates.io build is older, because crates.io never allows republishing a version number, not even to fix a README. Functionality follows the Release.',
     'inst-h3': 'Option 3: build from source',
     'inst-h4': 'Verify the install',
-    'inst-v-t': 'Why -v prints 0.71.0',
-    'inst-v-d': 'This is deliberate. Many admin panels read -v to decide what they are talking to, and only treat the peer as a normal frp when it prints 0.71.0. Use -V for the NFrp version.',
+    'inst-v-t': 'Why -v prints 0.73.0',
+    'inst-v-d': 'This is deliberate. Many admin panels read -v to decide what they are talking to, and only treat the peer as a normal frp when it prints 0.73.0. Use -V for the NFrp version.',
 
     'qs-title': 'Quick start',
     'qs-lead': 'Expose an internal SSH service to the public in about two minutes.',

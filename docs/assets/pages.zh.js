@@ -1285,7 +1285,7 @@ PAGES_ZH['compat'] = `
 </tbody>
 </table>
 </div>
-<p>测试基准：官方 frp <strong>0.71.0</strong>。</p>
+<p>测试基准：官方 frp <strong>0.73.0</strong>。</p>
 
 <h2>键名映射</h2>
 <p>NFrp 的 <code>ServerConfig</code> / <code>ClientConfig</code> 用 snake_case，官方用 camelCase。兼容层负责桥接：</p>
@@ -1315,7 +1315,7 @@ PAGES_ZH['compat'] = `
 <tr><td>v1 用 PBKDF2-HMAC-SHA1 64 轮</td><td>官方 <code>golib v0.8.2</code> 固定值；master 分支改过盐，照 master 写会和官方不通</td></tr>
 <tr><td>v1 用 AES-128-CFB</td><td>同上</td></tr>
 <tr><td>客户端 TLS 默认不校验证书</td><td>官方 frpc 就是 <code>InsecureSkipVerify</code></td></tr>
-<tr><td><code>-v</code> 输出 <code>0.71.0</code></td><td>管理面板按版本号判断对端</td></tr>
+<tr><td><code>-v</code> 输出 <code>0.73.0</code></td><td>管理面板按版本号判断对端</td></tr>
 </tbody>
 </table>
 </div>

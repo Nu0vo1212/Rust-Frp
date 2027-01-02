@@ -1,6 +1,6 @@
 {
-  "official_version": "0.71.0",
-  "comment": "上游差分语料库。expect 是本项目记录的期望（与官方 frp 0.71.0 实测一致）；差分台把官方当 oracle，一旦 oracle 与本表不一致就说明语料或官方行为漂移了。",
+  "official_version": "0.73.0",
+  "comment": "上游差分语料库。expect 是本项目记录的期望（与官方 frp 0.73.0 实测一致）；差分台把官方当 oracle，一旦 oracle 与本表不一致就说明语料或官方行为漂移了。",
   "cases": [
     {
       "id": "server-minimal",

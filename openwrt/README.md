@@ -58,5 +58,5 @@ sh install-openwrt.sh /path/to/dist
 ## 二进制口径
 
 包内二进制仍叫 `frps` / `frpc`（由 `nfrp-server` / `nfrp-client` 改名而来）
-`frpc -v` / `frps -v` 输出裸 `0.71.0`（对齐官方 frp 便于面板和启动器解析）
+`frpc -v` / `frps -v` 输出裸 `0.73.0`（对齐官方 frp 便于面板和启动器解析）
 线协议魔术字与版本串未改动 与官方 0.71 互通不退化

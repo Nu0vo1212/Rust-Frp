@@ -18,7 +18,7 @@ use nfrp_server::{limits_from, Registry};
 struct Cli {
     /// 打印**上游 frp 兼容版本号**（等价于原版 frps 的 `frps -v`）
     ///
-    /// 只输出裸版本号（如 `0.71.0`），方便脚本解析。
+    /// 只输出裸版本号（如 `0.73.0`），方便脚本解析。
     /// 想看 NFrp 自己的版本请用 `--version`。
     #[arg(short = 'v', long = "frp-version")]
     frp_version: bool,

@@ -1287,7 +1287,7 @@ PAGES_EN['compat'] = `
 </tbody>
 </table>
 </div>
-<p>Baseline: official frp <strong>0.71.0</strong>.</p>
+<p>Baseline: official frp <strong>0.73.0</strong>.</p>
 
 <h2>Key name mapping</h2>
 <p>NFrp's <code>ServerConfig</code> and <code>ClientConfig</code> use snake_case while the official configs use camelCase. A compatibility layer bridges the two:</p>
@@ -1317,7 +1317,7 @@ PAGES_EN['compat'] = `
 <tr><td>v1 uses 64 round PBKDF2-HMAC-SHA1</td><td>Fixed by official <code>golib v0.8.2</code>; the master branch changed the salt, and following master breaks official compatibility</td></tr>
 <tr><td>v1 uses AES-128-CFB</td><td>Same reason</td></tr>
 <tr><td>Client does not verify the server certificate by default</td><td>The official frpc is <code>InsecureSkipVerify</code></td></tr>
-<tr><td><code>-v</code> prints <code>0.71.0</code></td><td>Admin panels judge the peer by version string</td></tr>
+<tr><td><code>-v</code> prints <code>0.73.0</code></td><td>Admin panels judge the peer by version string</td></tr>
 </tbody>
 </table>
 </div>

@@ -9,7 +9,7 @@
     数据真的穿过容器边界，端到端验证而非 mock。
 
 覆盖：
-    1) frps -v / frpc -v 在 OpenWrt rootfs 里输出裸 0.71.0
+    1) frps -v / frpc -v 在 OpenWrt rootfs 里输出裸 0.73.0
     2) init 脚本在 mock procd 下 source 后 start_service 带 respawn、
        stdout/stderr 交给 logd、配置路径正确；reload_service 调 restart
     3) 一条 tcp 代理端到端（宿主机 echo <-> 容器 frpc <-> 容器 frps <-> 宿主机访客）
@@ -43,7 +43,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "openwrt-e2e-token"
-OFFICIAL_VERSION = "0.71.0"
+OFFICIAL_VERSION = "0.73.0"
 OFFICIAL_URL = (
     "https://github.com/fatedier/frp/releases/download/"
     f"v{OFFICIAL_VERSION}/frp_{OFFICIAL_VERSION}_linux_amd64.tar.gz"

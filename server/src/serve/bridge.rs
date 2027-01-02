@@ -375,13 +375,18 @@ async fn sudp_bridge(
 /// 通道交换报文。任一端退出会 drop 掉自己那侧的 sender，对侧 `recv` 因此
 /// 返回 `None` 而连锁收工，不会留下半边悬挂。
 async fn relay_sudp_frames(a: FrpConn, b: FrpConn) -> Result<(u64, u64)> {
+    relay_sudp_frames_with_cap(a, b, SUDP_CHANNEL_CAP).await
+}
+
+/// 同 [`relay_sudp_frames`]，但中继队列深度可调（吞吐对比用，审计 18 复核）。
+async fn relay_sudp_frames_with_cap(a: FrpConn, b: FrpConn, cap: usize) -> Result<(u64, u64)> {
     use portable_atomic::{AtomicU64, Ordering};
     use tokio::sync::mpsc;
 
     // a -> b 方向：协程 A 读 a，协程 B 写 b（上行，访客请求）
-    let (to_b_tx, to_b_rx) = mpsc::channel::<UdpPacket>(SUDP_CHANNEL_CAP);
+    let (to_b_tx, to_b_rx) = mpsc::channel::<UdpPacket>(cap);
     // b -> a 方向：协程 B 读 b，协程 A 写 a（下行，服务回包）
-    let (to_a_tx, to_a_rx) = mpsc::channel::<UdpPacket>(SUDP_CHANNEL_CAP);
+    let (to_a_tx, to_a_rx) = mpsc::channel::<UdpPacket>(cap);
 
     let up = std::sync::Arc::new(AtomicU64::new(0));
     let down = std::sync::Arc::new(AtomicU64::new(0));
@@ -485,5 +490,73 @@ mod tests {
         const {
             assert!(SUDP_CHANNEL_CAP <= 64, "中继队列必须保持浅（<= 64）");
         }
+    }
+    /// 审计 18 复核：中继通道深度 1024 → 64 的吞吐影响。
+    ///
+    /// 同一份数据、同一对 duplex 连接各跑一遍（cap=64 / cap=1024），
+    /// 断言 64 深度下的吞吐不低于 1024 深度的一半（本地链路没有真实 BDP，
+    /// 这一项只用来确认"不是数量级退化"）。
+    #[tokio::test]
+    async fn sudp_中继通道深度_64_的吞吐可以接受() {
+        use nfrp_common::frp::{msg::UdpPacket, WireVersion};
+
+        async fn run(cap: usize) -> f64 {
+            let (a_io, a_peer) = tokio::io::duplex(64 * 1024);
+            let (b_io, b_peer) = tokio::io::duplex(64 * 1024);
+            let a = FrpConn::new(Box::pin(a_io), WireVersion::V1);
+            let b = FrpConn::new(Box::pin(b_io), WireVersion::V1);
+            let relay = tokio::spawn(relay_sudp_frames_with_cap(a, b, cap));
+
+            let mut sender = FrpConn::new(Box::pin(a_peer), WireVersion::V1);
+            let mut receiver = FrpConn::new(Box::pin(b_peer), WireVersion::V1);
+
+            // V1 消息上限 10240 字节（base64 之后），4 KiB 载荷才装得下
+            const N: usize = 512;
+            const PAYLOAD: usize = 4 * 1024;
+            let payload = vec![7u8; PAYLOAD];
+            let addr: SocketAddr = "10.0.0.1:9000".parse().unwrap();
+
+            let t0 = std::time::Instant::now();
+            let send = tokio::spawn(async move {
+                for _ in 0..N {
+                    sender
+                        .send_msg(&FrpMessage::UdpPacket(UdpPacket::new(&payload, &addr)))
+                        .await
+                        .unwrap();
+                }
+            });
+            let recv = tokio::spawn(async move {
+                let mut got = 0usize;
+                while got < N {
+                    match receiver.recv_msg().await.unwrap() {
+                        Some(FrpMessage::UdpPacket(_)) => got += 1,
+                        Some(_) => {}
+                        None => break,
+                    }
+                }
+                got
+            });
+            send.await.unwrap();
+            let got = recv.await.unwrap();
+            let elapsed = t0.elapsed();
+            assert_eq!(got, N, "cap={cap} 时丢了帧");
+            relay.abort();
+            (N * PAYLOAD) as f64 / elapsed.as_secs_f64() / 1_048_576.0
+        }
+
+        // 各跑两遍取最好成绩，压掉调度抖动
+        let mut shallow = 0.0f64;
+        for _ in 0..2 {
+            shallow = shallow.max(run(64).await);
+        }
+        let mut deep = 0.0f64;
+        for _ in 0..2 {
+            deep = deep.max(run(1024).await);
+        }
+        eprintln!("SUDP 中继吞吐：cap=64 {shallow:.1} MiB/s，cap=1024 {deep:.1} MiB/s");
+        assert!(
+            shallow >= deep * 0.5,
+            "64 深度吞吐退化过多：cap=64 {shallow:.1} MiB/s vs cap=1024 {deep:.1} MiB/s"
+        );
     }
 }

@@ -347,8 +347,20 @@ jobs:
       - name: packaging is reproducible
         run: python3 scripts/check_reproducible.py
 
+      # ★ 只按名字下载构建产物：无参 download-artifact 会把 docker 任务并发生成的
+      # buildx 缓存 artifact（Nu0vo1212~Rust-Frp~*.dockerbuild）也一起拉，导致
+      # 本步骤失败、Release 不发（2027-01-02 打 tag 重跑时踩过）。
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: linux-*
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-amd64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android
           path: dist
 
       - name: flatten artifacts
@@ -433,8 +445,22 @@ jobs:
     # dry run 时不发 Release；打 tag 触发时 inputs.dry_run 为空，!空 = true。
     if: ${{ !inputs.dry_run }}
     steps:
+      # 与 checksums 同理：显式下载，避开 buildx 缓存 artifact。
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: linux-*
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-amd64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: checksums
           path: dist
 
       - name: flatten

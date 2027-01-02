@@ -82,6 +82,9 @@ fn classify_官方三种_nat_行为() {
 
 #[test]
 fn mode_选择与端口预测范围() {
+    // 审计 51 复核：`hole_records()` 是全局表，本测试会 clear()，
+    // 必须与其它读写该表的测试串行（此前并发跑会偶发清掉 nat_report 刚写入的条目）。
+    let _l = test_lock().blocking_lock();
     hole_records()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -117,6 +120,8 @@ fn mode_选择与端口预测范围() {
 /// 这里把 6 个分支的**首个 mode**都钉死，任何一条被改坏都会红。
 #[test]
 fn mode_选择的六个分支与官方一致() {
+    // 会写全局指纹表，与 clear() 该表的测试串行（见 mode_选择与端口预测范围）。
+    let _l = test_lock().blocking_lock();
     // 不用 clear()：全局表被别的测试共用，清了会让它们拿不到自己的条目
     // （`nat_report_成功会回写分数` 就是这么被搞挂的）。
     // 这里每个用例都用唯一的 session 名，天然隔离。
@@ -193,6 +198,7 @@ fn mode_选择的六个分支与官方一致() {
 
 #[test]
 fn 公网一侧永远做_receiver() {
+    let _l = test_lock().blocking_lock();
     hole_records()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -212,6 +218,8 @@ fn 公网一侧永远做_receiver() {
 
 #[test]
 fn nat_report_成功会回写分数() {
+    // 与会 clear() 全局表的测试串行，否则刚写入的条目可能被并发清掉。
+    let _l = test_lock().blocking_lock();
     // 这张表是**全局共享**的，多个测试并发跑时会互相 `clear()`。
     //   原先的写法是「clear → 写入 → 之后再去表里读」，中间被别的测试
     //   清一次就 `unwrap()` 到 None（实测确实偶发失败）。

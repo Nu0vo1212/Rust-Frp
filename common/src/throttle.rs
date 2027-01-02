@@ -140,7 +140,10 @@ where
 ///
 /// 不限速时行为与 [`crate::util::relay_between`] 完全一致（走同一条拷贝路径），
 /// 所以调用方可以无条件使用这个函数。
-/// 半关闭后的收尾宽限（审计 20：两个方向共用同一个宽限）。
+///
+/// 半关闭后的收尾宽限（审计 20）：**只在某一方结束（EOF / 出错）之后**才给
+/// 另一个方向开这个倒计时 —— 它不是每个方向的总时长上限，长连接（跑多久
+/// 都行）不受影响。
 const HALF_CLOSE_GRACE: Duration = Duration::from_secs(10);
 
 pub async fn relay_throttled<A, B>(a: A, b: B, up: u64, down: u64) -> std::io::Result<(u64, u64)>
@@ -169,41 +172,48 @@ where
     let mut t1 = tokio::spawn(copy_one(ar, bw, up));
     let mut t2 = tokio::spawn(copy_one(br, aw, down));
 
-    // 一个方向结束（对端 EOF）后，另一个方向通常也会很快结束。
-    // 给它宽限是为了拿到准确的回程字节数；超时就直接取消 ——
-    // 有些服务端收到半关闭并不会主动断开，死等会把连接挂住。
+    // 审计 20：**不设总时长上限** —— 隧道可以跑任意久（带宽限速是热路径；
+    // 第一版给 t1 加的是从连接建立开始算的绝对超时，会把所有跑超过 10 秒的
+    // 隧道砍掉，这是错的）。只有一方结束（EOF / 出错）之后，才给另一方
+    // 开 `grace` 倒计时。
     //
-    // 审计 20：原先**只有 t2 有超时**，t1 方向挂住时整个转发永不返回。
-    // 审计 19：超时 / 出错路径上另一个 copy task 被 detach 掉，仍持有
-    // 半条连接（socket + fd 泄漏）—— 这里一律 `abort()` 掉。
-    let up_bytes = match tokio::time::timeout(grace, &mut t1).await {
-        Ok(Ok(Ok(n))) => n,
-        Ok(Ok(Err(e))) => {
+    // 审计 19：超时 / 出错路径上另一个 copy task 一律 `abort()` 掉 ——
+    // 原先被 detach，仍持有半条连接（socket + fd 泄漏）。
+    let (first_result, first_is_up) = tokio::select! {
+        r = &mut t1 => (r, true),
+        r = &mut t2 => (r, false),
+    };
+
+    let (first_bytes, second) = match first_result {
+        Ok(Ok(n)) => (n, if first_is_up { &mut t2 } else { &mut t1 }),
+        Ok(Err(e)) => {
+            t1.abort();
             t2.abort();
             return Err(e);
         }
-        Ok(Err(e)) => {
+        Err(e) => {
+            t1.abort();
             t2.abort();
             return Err(std::io::Error::other(e));
         }
+    };
+
+    // 一方已经结束：给另一方开宽限倒计时；超时就取消它（返回 0 字节）
+    let second_bytes = match tokio::time::timeout(grace, &mut *second).await {
+        Ok(Ok(Ok(n))) => n,
+        Ok(Ok(Err(e))) => return Err(e),
+        Ok(Err(e)) => return Err(std::io::Error::other(e)),
         Err(_) => {
-            t1.abort();
-            t2.abort();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "限速转发：上行方向宽限内未结束",
-            ));
+            second.abort();
+            0
         }
     };
-    match tokio::time::timeout(grace, &mut t2).await {
-        Ok(Ok(Ok(down))) => Ok((up_bytes, down)),
-        Ok(Ok(Err(e))) => Err(e),
-        Ok(Err(e)) => Err(std::io::Error::other(e)),
-        Err(_) => {
-            t2.abort();
-            Ok((up_bytes, 0))
-        }
-    }
+
+    Ok(if first_is_up {
+        (first_bytes, second_bytes)
+    } else {
+        (second_bytes, first_bytes)
+    })
 }
 
 #[cfg(test)]
@@ -346,28 +356,62 @@ mod tests {
         }
     }
 
-    /// 审计 19/20：两个方向都有超时；超时后另一个 copy task 必须被 abort
-    /// （不能 detach 泄漏半条连接），两个流都要被释放。
+    /// 审计 19/20：一方结束后给另一方开宽限；宽限超时必须返回并 abort
+    /// 另一方向（不能 detach 泄漏半条连接），两个流都要被释放。
     #[tokio::test]
-    async fn 双向转发超时必须返回并释放两条流() {
+    async fn 一方结束后宽限超时必须取消另一方向() {
         let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let a = Stuck(drops.clone());
+        // a 立即 EOF（空 Cursor）；b 永不就绪 ⇒ t1 立刻完成，t2 挂住
+        let a = std::io::Cursor::new(Vec::new());
         let b = Stuck(drops.clone());
         let r = tokio::time::timeout(
             Duration::from_secs(2),
             relay_throttled_with_grace(a, b, 0, 0, Duration::from_millis(30)),
         )
         .await
-        .expect("relay_throttled 必须自己超时返回，不能永久挂起");
-        assert!(
-            matches!(r, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
-            "方向一超时应返回 TimedOut：{r:?}"
-        );
+        .expect("宽限超时后 relay 必须自己返回，不能永久挂起");
+        assert!(r.is_ok(), "宽限超时应正常收尾：{r:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             drops.load(std::sync::atomic::Ordering::SeqCst),
-            2,
-            "两个方向的流都必须被释放（原先 t2 被 detach 泄漏）"
+            1,
+            "被 abort 方向的流必须被释放（原先被 detach 泄漏）"
         );
+    }
+
+    /// 审计 20 复核：宽限是"半关闭后的宽限"，不是每方向的总时长上限 ——
+    /// 跑得比宽限久得多的长连接必须能正常双向转发。
+    #[tokio::test]
+    async fn 长连接不受宽限影响() {
+        let (mut c1, s1) = tokio::io::duplex(1024);
+        let (mut c2, s2) = tokio::io::duplex(1024);
+        // 宽限只有 80ms，但下面转发持续 5 × 60ms = 300ms
+        let grace = Duration::from_millis(80);
+        let h = tokio::spawn(relay_throttled_with_grace(s1, s2, 0, 0, grace));
+
+        for i in 0..5u8 {
+            c1.write_all(&[b'a' + i]).await.unwrap();
+            let mut buf = [0u8; 1];
+            tokio::io::AsyncReadExt::read_exact(&mut c2, &mut buf)
+                .await
+                .unwrap();
+            assert_eq!(buf[0], b'a' + i);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+
+            c2.write_all(&[b'A' + i]).await.unwrap();
+            tokio::io::AsyncReadExt::read_exact(&mut c1, &mut buf)
+                .await
+                .unwrap();
+            assert_eq!(buf[0], b'A' + i);
+        }
+        assert!(!h.is_finished(), "长连接不应被宽限砍掉");
+
+        drop(c1);
+        drop(c2);
+        let r = tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("收尾应返回")
+            .unwrap();
+        assert!(r.is_ok(), "收尾应正常返回：{r:?}");
     }
 }

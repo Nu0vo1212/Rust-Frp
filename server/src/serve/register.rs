@@ -13,7 +13,14 @@
 //! `close_proxy_by_name` 是唯一的回收写者；`PortClaim::Fresh` 才 bind，
 //! `Joined` 只复用已有监听器。
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+use tokio::sync::watch;
 
 use anyhow::{anyhow, Context, Result};
 use nfrp_common::{config::ServerConfig, util};
@@ -487,7 +494,22 @@ async fn proxy_accept_loop(listener: TcpListener, remote_port: u16, registry: Ar
                 {
                     let nlink_rt = registry.nlink();
                     if let Some(rule) = nlink_rt.knock_rule(remote_port) {
-                        if !nlink_rt.knock.is_allowed(peer.ip(), remote_port) {
+                        let mut allowed = nlink_rt.knock.is_allowed(peer.ip(), remote_port);
+                        if !allowed {
+                            // 审计 50 复核：同 IP 有在途敲门时先等它出结果（最多 2s）——
+                            // 敲门连接和随后的数据连接几乎同时到，不等就会在放行记录
+                            // 落库之前把合法用户拒掉。
+                            if let Some(sig) = pending_knock(peer.ip(), remote_port) {
+                                let mut rx = sig.subscribe();
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(2),
+                                    rx.wait_for(|done| *done),
+                                )
+                                .await;
+                                allowed = nlink_rt.knock.is_allowed(peer.ip(), remote_port);
+                            }
+                        }
+                        if !allowed {
                             // 审计 50：敲门校验最多阻塞 2 秒（等对端发 33 字节）。
                             // 原先在 accept 循环里 await —— 一个未敲门连接就能把
                             // 整个数据面的 accept 卡住 2 秒。移到独立任务里做。
@@ -556,11 +578,56 @@ fn spawn_knock_probe(
     remote_port: u16,
     nlink_rt: Arc<crate::nlink::NLinkRuntime>,
 ) {
+    let sig = begin_pending_knock(peer.ip(), remote_port);
     tokio::spawn(async move {
         let mut probe = stream;
-        let _ = crate::nlink::try_knock(&mut probe, &rule, peer.ip(), &nlink_rt.knock).await;
-        debug!(%peer, port = remote_port, "未敲门的连接已关闭");
+        let ok = crate::nlink::try_knock(&mut probe, &rule, peer.ip(), &nlink_rt.knock).await;
+        debug!(%peer, port = remote_port, ok, "未敲门的连接已关闭");
+        finish_pending_knock(peer.ip(), remote_port, &sig);
     });
+}
+
+/// 在途敲门（审计 50 复核）：`(ip, port)` → 完成信号。
+///
+/// 把校验移出 accept 循环后会出现竞态：敲门连接和随后的数据连接几乎同时到，
+/// 数据连接可能在放行记录落库之前就被检查 → 合法用户被拒。这里给同一
+/// `(ip, port)` 的在途敲门挂一个通知：数据连接发现自己在"待敲"状态时先等
+/// 这次敲门出结果（最多 2s），再重新判定。
+fn pending_knocks() -> &'static Mutex<HashMap<(IpAddr, u16), Arc<watch::Sender<bool>>>> {
+    static PENDING: OnceLock<Mutex<HashMap<(IpAddr, u16), Arc<watch::Sender<bool>>>>> =
+        OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 登记一次在途敲门并返回它的完成信号。
+fn begin_pending_knock(ip: IpAddr, port: u16) -> Arc<watch::Sender<bool>> {
+    let mut g = pending_knocks().lock().unwrap_or_else(|e| e.into_inner());
+    g.entry((ip, port))
+        .or_insert_with(|| {
+            let (tx, _rx) = watch::channel(false);
+            Arc::new(tx)
+        })
+        .clone()
+}
+
+/// 在途敲门结束：摘掉登记并唤醒等待的数据连接。
+fn finish_pending_knock(ip: IpAddr, port: u16, sig: &Arc<watch::Sender<bool>>) {
+    {
+        let mut g = pending_knocks().lock().unwrap_or_else(|e| e.into_inner());
+        if g.get(&(ip, port)).is_some_and(|cur| Arc::ptr_eq(cur, sig)) {
+            g.remove(&(ip, port));
+        }
+    }
+    let _ = sig.send(true);
+}
+
+/// 同一 `(ip, port)` 是否有在途敲门。
+fn pending_knock(ip: IpAddr, port: u16) -> Option<Arc<watch::Sender<bool>>> {
+    pending_knocks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(ip, port))
+        .cloned()
 }
 
 #[cfg(test)]
@@ -596,5 +663,54 @@ mod tests {
             t0.elapsed()
         );
         let _ = client.await;
+    }
+    /// 审计 50 复核：敲门连接和随后的数据连接几乎同时到 —— 数据连接必须
+    /// 等到在途敲门出结果（而不是在放行记录落库之前被误拒）。
+    #[tokio::test]
+    async fn 敲完立刻连必须放行() {
+        use nfrp_common::nlink::knock::{build_knock, KnockRule};
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let port = addr.port();
+        let rule = KnockRule {
+            port,
+            secret: "s3cret".into(),
+            window: 30,
+        };
+        let nlink_rt = Arc::new(crate::nlink::NLinkRuntime::disabled());
+
+        // 敲门连接：连上就发 33 字节敲门序列
+        let knocker = tokio::spawn(async move {
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let seq = build_knock(
+                "s3cret",
+                IpAddr::from([127, 0, 0, 1]),
+                port,
+                std::time::SystemTime::now(),
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut s, &seq)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+        let (stream, peer) = l.accept().await.unwrap();
+
+        // 服务端：这条还没放行 → spawn 敲门校验
+        assert!(!nlink_rt.knock.is_allowed(peer.ip(), port));
+        spawn_knock_probe(stream, rule, peer, port, nlink_rt.clone());
+
+        // 数据连接几乎同时到：先等这条在途敲门出结果，再重新判定
+        let sig = pending_knock(peer.ip(), port).expect("应有在途敲门");
+        let mut rx = sig.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), rx.wait_for(|done| *done))
+            .await
+            .expect("应等到敲门结束")
+            .unwrap();
+        assert!(
+            nlink_rt.knock.is_allowed(peer.ip(), port),
+            "敲完立刻连必须放行（放行记录要先落库）"
+        );
+        let _ = knocker.await;
     }
 }

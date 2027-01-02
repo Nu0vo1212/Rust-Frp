@@ -28,68 +28,16 @@ pub struct Tun {
 unsafe impl Send for Tun {}
 
 // ---------------------------------------------------------------------------
-// 读线程状态机（与 Win32 解耦，便于单测）
+// 读线程状态机（与 Win32 解耦，定义在平台无关的 `vnet::wintun_read_loop`）
 // ---------------------------------------------------------------------------
 
-/// 等待阶段的结果（`WaitForMultipleObjectsEx` 的三种有效返回）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitResult {
-    /// `WAIT_OBJECT_0`：读事件触发，环形缓冲里有包可取。
-    Readable,
-    /// `WAIT_OBJECT_0 + 1` 或等待失败：退出读线程。
-    Stop,
-}
-
-/// 一次取包的结果（`WintunReceivePacket`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RecvResult {
-    Packet(Vec<u8>),
-    /// `ERROR_NO_MORE_ITEMS`：这一轮取完了，回去等读事件。
-    Drained,
-    /// 其它错误（会话已结束等）：退出读线程。
-    Fatal,
-}
+use super::super::wintun_read_loop::{reader_loop, RecvResult, WaitResult};
 
 /// 非阻塞检查停止事件是否已置位（`WaitForSingleObject(h, 0)`）。
 ///
 /// `stop_event` 是**手动重置**事件，`WAIT_OBJECT_0` 不会消费信号，读循环可以反复查。
 pub(crate) fn stop_signaled(stop_event: Handle) -> bool {
     unsafe { WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0 }
-}
-
-/// Wintun 读线程主循环（审计 H3 复核）。
-///
-/// 状态机：
-/// 1. 等 `[读事件, stop_event]` 任一触发；stop / 等待失败 ⇒ 退出。
-/// 2. 读事件触发 ⇒ 进入 drain 循环：**每取一个包之前先查一次停止信号**，
-///    然后取包。取尽（`Drained`）⇒ 回到第 1 步；致命错误（`Fatal`）⇒ 退出。
-///
-/// 为什么 drain 里也要查停止信号：持续有入站流量时 `WintunReceivePacket`
-/// 可以一直取得到包，内层循环会一直转；如果只在第 1 步看 stop_event，
-/// `Tun::drop` 里的 `join()` 就会被拖住（stop_event 早已置位，读线程却还在
-/// 内层取包）。这里保证停止信号一置位，最多再取 0 个包就退出。
-pub(crate) fn reader_loop<W, R, S, E>(mut wait: W, mut recv: R, mut stopped: S, mut emit: E)
-where
-    W: FnMut() -> WaitResult,
-    R: FnMut() -> RecvResult,
-    S: FnMut() -> bool,
-    E: FnMut(Vec<u8>),
-{
-    'read: loop {
-        if wait() == WaitResult::Stop {
-            break;
-        }
-        loop {
-            if stopped() {
-                break 'read;
-            }
-            match recv() {
-                RecvResult::Packet(data) => emit(data),
-                RecvResult::Drained => break,
-                RecvResult::Fatal => return,
-            }
-        }
-    }
 }
 
 impl Tun {

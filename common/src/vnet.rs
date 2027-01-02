@@ -15,6 +15,10 @@ mod ip;
 mod net;
 mod register;
 
+/// Wintun 读线程状态机（仅 Windows 生产代码使用；`cfg(test)` 下全平台编译以便单测）。
+#[cfg(any(target_os = "windows", test))]
+mod wintun_read_loop;
+
 use crate::config::default_vnet_network as default_network;
 
 #[cfg(test)]

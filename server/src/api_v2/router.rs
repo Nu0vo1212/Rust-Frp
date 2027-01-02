@@ -65,7 +65,7 @@ pub(crate) async fn dispatch(
         ("GET", "/clients") => clients_response(registry, q),
         ("GET", "/proxies") => proxies_response(registry, q),
         ("GET", "/visitors") => visitors_response(registry, q),
-        ("GET", "/ports") => Ok(ports_response(registry)),
+        ("GET", "/ports") => ports_response(registry, q),
         ("GET", "/audit") => audit_response(registry, q),
         ("POST", "/proxies/add") => add_proxy_response(registry, cfg, body).await,
         ("POST", "/proxies/remove") => remove_proxy_response(registry, body).await,

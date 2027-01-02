@@ -90,10 +90,14 @@ impl ServerLink {
             // NLink QUIC 是**增强路径**：失败必须回退到 TCP，而不是让整个
             // 会话失败。用户配了 quic=true 但 UDP 被防火墙挡住时，TCP
             // 仍然能用；只是失去多路复用与连接迁移。
+            // 审计 H6：QUIC 路径此前硬编码 SkipVerify，完全忽略
+            // `transport.tls.verifyServerCert`。现在与 TCP/TLS 路径同口径。
+            let verify = cfg.tls_verify_server_cert;
             let attempt = async {
                 let addr = nlink_quic_server_addr(&cfg).await?;
                 let (endpoint, conn) =
-                    frp::quic::connect_with_alpn(&addr, None, nfrp_common::nlink::ALPN).await?;
+                    frp::quic::connect_with_alpn(&addr, None, nfrp_common::nlink::ALPN, verify)
+                        .await?;
                 Ok::<_, anyhow::Error>((addr, endpoint, conn))
             }
             .await;
@@ -111,7 +115,8 @@ impl ServerLink {
             }
         } else if is_quic(&cfg.transport_protocol) {
             let addr = quic_server_addr(&cfg).await?;
-            let (endpoint, conn) = frp::quic::connect(&addr, None).await?;
+            let (endpoint, conn) =
+                frp::quic::connect(&addr, None, cfg.tls_verify_server_cert).await?;
             info!(%addr, "QUIC 传输已建立");
             Some((endpoint, conn))
         } else {

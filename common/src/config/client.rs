@@ -573,7 +573,7 @@ pub struct StoreConfig {
 ///
 /// `trustedCaFile` / `serverName` 也一并接受，保证官方 TOML 能直接解析；
 /// 当前 Web 面板不做客户端证书认证，因此这两个字段不参与服务端监听。
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebTlsConfig {
     /// PEM 证书链文件。
@@ -629,7 +629,7 @@ impl std::fmt::Debug for WebTlsConfig {
 /// 客户端 Web 管理界面配置（`[webServer]`）。
 ///
 /// 官方 frpc 也有同名段落，字段名保持一致（`addr` / `port` / `user` / `password`）。
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebServerConfig {
     /// 监听地址。**默认 `127.0.0.1`** —— 这个界面能动态开端口，

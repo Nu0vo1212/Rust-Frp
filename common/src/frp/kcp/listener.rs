@@ -76,12 +76,52 @@ pub const MIN_KCP_SESSIONS: usize = 64;
 pub(crate) static KCP_DROP_LOG: RateLimited =
     RateLimited::with_reporting(5, Duration::from_secs(10));
 
+/// 新会话建立的令牌桶参数（审计 28）。
+///
+/// 会话表上限只约束**同时存活**的会话数：攻击者可以高速"建一个丢一个"
+/// 反复触发会话创建（每次都分配 HashMap 条目 + task + channel + 缓冲区，
+/// ≈15 KB），把 CPU 与分配器打满。这里再加一道**全局新建速率**闸：
+/// 每秒补 64 个令牌、最多攒 256 个。
+/// 正常部署里 KCP 是控制连接的传输层，连接建立频率远低于此。
+const NEW_SESSION_RATE_PER_SEC: f64 = 64.0;
+const NEW_SESSION_BURST: f64 = 256.0;
+
+pub(crate) struct NewSessionBudget {
+    tokens: f64,
+    last: std::time::Instant,
+}
+
+impl NewSessionBudget {
+    fn new() -> Self {
+        Self {
+            tokens: NEW_SESSION_BURST,
+            last: std::time::Instant::now(),
+        }
+    }
+
+    /// 取一个令牌；桶空返回 `false`（调用方丢弃这个数据报）。
+    fn try_take(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * NEW_SESSION_RATE_PER_SEC).min(NEW_SESSION_BURST);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub struct KcpListener {
     pub(crate) sock: Arc<UdpSocket>,
     /// 源地址 → 该会话的收包队列。
     pub(crate) sessions: SessionTable,
     /// 会话表条数上限（见 [`MAX_KCP_SESSIONS`]）。
     pub(crate) max_sessions: usize,
+    /// 新会话建立速率的全局令牌桶（见 [`NEW_SESSION_RATE_PER_SEC`]）。
+    pub(crate) new_session_budget: Arc<std::sync::Mutex<NewSessionBudget>>,
 }
 
 impl KcpListener {
@@ -91,6 +131,7 @@ impl KcpListener {
             sock: Arc::new(sock),
             sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             max_sessions: MAX_KCP_SESSIONS,
+            new_session_budget: Arc::new(std::sync::Mutex::new(NewSessionBudget::new())),
         })
     }
 
@@ -159,7 +200,23 @@ impl KcpListener {
                 }
                 continue;
             }
-            // 新会话：conv 由发起方定，从报文头读出来照抄即可
+            // 新会话：先做最小合法性校验（审计 28）。
+            //
+            // KCP 头 24 字节：conv(4) cmd(1) frg(1) wnd(2) ts(4) sn(4) una(4) len(4)。
+            // 合法 KCP 只有 4 种 cmd；`len` 不能超过本包剩余字节。
+            // 随机垃圾包 / 伪造包在这里就被丢掉，不会为它分配会话。
+            let cmd = buf[4];
+            if !matches!(
+                cmd,
+                IKCP_CMD_PUSH | IKCP_CMD_ACK | IKCP_CMD_WASK | IKCP_CMD_WINS
+            ) {
+                continue;
+            }
+            let payload_len = u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]) as usize;
+            if HEADER + payload_len > n {
+                continue;
+            }
+            // conv 由发起方定，从报文头读出来照抄即可
             let conv = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
             let (tx, rx) = mpsc::unbounded_channel();
             {
@@ -190,6 +247,15 @@ impl KcpListener {
                             "KCP 会话数已达上限，丢弃新会话的建连请求"
                         );
                     }
+                    continue;
+                }
+                // 新建速率闸（全局令牌桶）：会话表没满时也不允许无限建会话。
+                if !self
+                    .new_session_budget
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .try_take()
+                {
                     continue;
                 }
                 g.insert(from, tx);

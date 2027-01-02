@@ -11,6 +11,7 @@
 //! 字节数只由 `record_bytes` 写入、`Drop` 读取；`relay_sudp_frames` 中每条
 //! `FrpConn` 只被一个协程独占。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -86,36 +87,62 @@ impl Drop for ConnGuard<'_> {
     }
 }
 
+/// 官方 `[[httpPlugins]]` 的 `NewUserConn` 闸。
+///
+/// 所有面向用户的连接路径（tcp / vhost / stcp / xtcp / sudp / visitor）
+/// 都必须先过这一关，否则管理员配的拒绝/审计策略会被某一类隧道绕过
+/// （审计项：SUDP visitor 原先直连 `spawn_sudp_bridge` 而漏过）。
+pub(super) async fn check_new_user_conn(
+    registry: &Arc<Registry>,
+    client_user: &str,
+    client_run_id: &str,
+    proxy_name: &str,
+    proxy_type: &str,
+    peer: SocketAddr,
+) -> bool {
+    if registry.plugins().is_empty() {
+        return true;
+    }
+    let plugins = registry.plugins();
+    let info = nfrp_common::plugin::user_info(
+        &Login {
+            user: client_user.to_string(),
+            ..Default::default()
+        },
+        client_run_id,
+    );
+    let content = serde_json::json!({
+        "user": info,
+        "proxy_name": proxy_name,
+        "proxy_type": proxy_type,
+        "remote_addr": peer.to_string(),
+    });
+    match plugins
+        .handle_mutable(nfrp_common::plugin::OP_NEW_USER_CONN, content)
+        .await
+    {
+        Ok(_) => true,
+        Err(e) => {
+            registry.metrics().conns_rejected.inc();
+            warn!(proxy = %proxy_name, "HTTP 插件拒绝用户连接：{e:#}");
+            false
+        }
+    }
+}
+
 pub fn spawn_bridge(user: PendingUser, work: WorkItem, registry: Arc<Registry>) {
     tokio::spawn(async move {
-        // 官方 `[[httpPlugins]]`：NewUserConn。
-        //
-        // 放在所有用户连接路径的汇合点（tcp / vhost / visitor 最终都会走
-        // `spawn_bridge`），因此不会出现"只给 tcp 调、http 漏掉"这种
-        // 防线铺不满的问题。插件拒绝时直接关闭这条用户连接。
-        if !registry.plugins().is_empty() {
-            let plugins = registry.plugins();
-            let info = nfrp_common::plugin::user_info(
-                &Login {
-                    user: user.client_user.clone(),
-                    ..Default::default()
-                },
-                &user.client_run_id,
-            );
-            let content = serde_json::json!({
-                "user": info,
-                "proxy_name": user.proxy.clone(),
-                "proxy_type": user.proxy_type.clone(),
-                "remote_addr": user.peer.to_string(),
-            });
-            if let Err(e) = plugins
-                .handle_mutable(nfrp_common::plugin::OP_NEW_USER_CONN, content)
-                .await
-            {
-                registry.metrics().conns_rejected.inc();
-                warn!(proxy = %user.proxy, "HTTP 插件拒绝用户连接：{e:#}");
-                return;
-            }
+        let allowed = check_new_user_conn(
+            &registry,
+            &user.client_user,
+            &user.client_run_id,
+            &user.proxy,
+            &user.proxy_type,
+            user.peer,
+        )
+        .await;
+        if !allowed {
+            return;
         }
         if let Err(e) = bridge(user, work, &registry).await {
             debug!("转发结束：{e:#}");
@@ -252,8 +279,23 @@ pub(super) fn spawn_sudp_bridge(
     work: WorkItem,
     registry: Arc<Registry>,
     proxy_name: String,
+    visitor_user: String,
+    visitor_run_id: String,
+    peer: SocketAddr,
 ) {
     tokio::spawn(async move {
+        let allowed = check_new_user_conn(
+            &registry,
+            &visitor_user,
+            &visitor_run_id,
+            &proxy_name,
+            "sudp",
+            peer,
+        )
+        .await;
+        if !allowed {
+            return;
+        }
         if let Err(e) = sudp_bridge(conn, work, &registry, proxy_name).await {
             debug!("SUDP 转发结束：{e:#}");
         }

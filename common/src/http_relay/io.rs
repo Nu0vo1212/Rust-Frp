@@ -227,7 +227,14 @@ impl<S: AsyncRead + Unpin> HttpIo<S> {
     /// 而下游服务对分块边界的假设五花八门。原样搬最安全。
     pub async fn read_chunked(&mut self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
+        let mut chunks = 0usize;
         loop {
+            // 单条请求的分块数也要有上界：每块哪怕只有 "0\r\n\r\n" 级别，
+            // 攻击者也能靠海量 1 字节分块把 CPU/输出缓冲拖爆。
+            chunks += 1;
+            if chunks > 16_384 {
+                bail!("chunked 分块数超过上限");
+            }
             let line = self.read_line().await?;
             let size_str = line.split(';').next().unwrap_or("").trim().to_string();
             let size = usize::from_str_radix(&size_str, 16)
@@ -235,14 +242,23 @@ impl<S: AsyncRead + Unpin> HttpIo<S> {
             out.extend_from_slice(line.as_bytes());
             out.extend_from_slice(b"\r\n");
             if size == 0 {
-                // 结尾的 trailer（可能为空行）
+                // 结尾的 trailer（可能为空行）：同样要限数量与总长度，
+                // 否则无限 trailer 行可以绕过 MAX_BODY 的 chunk 数据检查。
+                let mut trailer_bytes = 0usize;
                 loop {
                     let trailer = self.read_line().await?;
+                    trailer_bytes = trailer_bytes.saturating_add(trailer.len() + 2);
+                    if trailer_bytes > MAX_HEAD {
+                        bail!("chunked trailer 超过 {MAX_HEAD} 字节");
+                    }
                     out.extend_from_slice(trailer.as_bytes());
                     out.extend_from_slice(b"\r\n");
                     if trailer.is_empty() {
                         break;
                     }
+                }
+                if out.len() > MAX_BODY {
+                    bail!("chunked 报文超过 {MAX_BODY} 字节");
                 }
                 return Ok(out);
             }

@@ -1,6 +1,34 @@
 // 原内联测试模块（原样迁移）
 use super::*;
 
+/// 审计项：`NewWorkConn` / `Ping` 的 Debug 不得把 `privilege_key` 写进日志，
+/// 且 serde 序列化必须保留真值（线上协议不变）。
+#[test]
+fn 凭证字段的_debug_必须脱敏但不影响序列化() {
+    let w = NewWorkConn {
+        run_id: "rid".into(),
+        privilege_key: "LIVE-SECRET-KEY-123".into(),
+        timestamp: 42,
+        #[cfg(feature = "nlink")]
+        nlink: Some("v1.token".into()),
+    };
+    let s = format!("{w:?}");
+    assert!(!s.contains("LIVE-SECRET-KEY-123"), "{s}");
+    assert!(s.contains("redacted"), "{s}");
+    #[cfg(feature = "nlink")]
+    assert!(!s.contains("v1.token"), "{s}");
+    let wire = serde_json::to_string(&w).unwrap();
+    assert!(wire.contains("LIVE-SECRET-KEY-123"), "{wire}");
+
+    let p = Ping {
+        privilege_key: "PING-SECRET".into(),
+        timestamp: 7,
+    };
+    let s = format!("{p:?}");
+    assert!(!s.contains("PING-SECRET"), "{s}");
+    assert!(serde_json::to_string(&p).unwrap().contains("PING-SECRET"));
+}
+
 #[test]
 fn auth_key_matches_go() {
     // Go: util.GetAuthKey("your_secret_token", 1700000000)

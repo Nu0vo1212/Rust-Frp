@@ -380,3 +380,99 @@ fn 客户端必须拒绝带掩码的服务端帧() {
         .expect("应当解出一帧");
     assert_eq!(got, b"hi");
 }
+
+/// 底层部分写导致 `poll_write` 返回 Pending 时，重试必须报「已接受长度」
+/// 而不是重建帧 —— 否则 `write_all` 会把同一份 buf 发两遍，yamux 字节流错位。
+///
+/// 回归：审计 H4（nu0vo-audit `aud_muy82h3t`）。
+#[tokio::test]
+async fn 部分写后重试不得重复发送载荷() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
+
+    /// 每次 poll_write 最多接受 `cap` 字节的底层流，用来稳定制造部分写。
+    struct Throttled {
+        data: Vec<u8>,
+        cap: usize,
+    }
+    impl AsyncRead for Throttled {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    impl AsyncWrite for Throttled {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let n = buf.len().min(self.cap);
+            self.data.extend_from_slice(&buf[..n]);
+            Poll::Ready(Ok(n))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let sink = Arc::new(Mutex::new(Throttled {
+        data: Vec::new(),
+        cap: 7,
+    }));
+    struct Shared(Arc<Mutex<Throttled>>);
+    impl AsyncRead for Shared {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    impl AsyncWrite for Shared {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, buf)
+        }
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut *self.0.lock().unwrap()).poll_shutdown(cx)
+        }
+    }
+
+    let mut ws = WsStream::new(Shared(sink.clone()), true, Vec::new());
+    let payload: Vec<u8> = (0..200usize).map(|i| (i % 251) as u8).collect();
+    ws.write_all(&payload).await.unwrap();
+    ws.flush().await.unwrap();
+
+    // 解出所有二进制帧并拼回载荷，必须恰好等于原 payload 一次。
+    let wire = sink.lock().unwrap().data.clone();
+    let mut cursor = 0usize;
+    let mut assembled = Vec::new();
+    let mut frames = 0usize;
+    while cursor < wire.len() {
+        let (op, _fin, data) = take_frame(&mut wire[cursor..].to_vec(), false)
+            .expect("帧格式必须合法")
+            .expect("应当有完整帧");
+        assert_eq!(op, OP_BINARY);
+        assembled.extend_from_slice(&data);
+        frames += 1;
+        // 2 字节头 + 2 字节扩展长度 + 4 字节掩码 + 载荷
+        cursor += 2 + 2 + 4 + data.len();
+    }
+    assert_eq!(frames, 1, "部分写重试绝不能把载荷拆成两个二进制帧");
+    assert_eq!(assembled, payload);
+    assert_eq!(wire.len(), 2 + 2 + 4 + payload.len());
+}

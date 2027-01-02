@@ -344,6 +344,10 @@ pub struct WsStream<S> {
     tx: Vec<u8>,
     /// `tx` 里已经写出去的字节数。
     tx_off: usize,
+    /// `tx` 中当前帧已获 AsyncWrite 调用方接受、但底层尚未写完的载荷长度。
+    /// 部分写返回 Pending 时记住它，重试时直接报这个长度，绝不重建帧
+    /// （否则 `write_all` 重传同一 `buf` 会把载荷发两遍，污染 yamux 字节流）。
+    pending_write: Option<usize>,
     /// 已收到对端的 Close。
     closed: bool,
 }
@@ -369,6 +373,7 @@ impl<S> WsStream<S> {
             raw: leftover,
             tx: Vec::new(),
             tx_off: 0,
+            pending_write: None,
             closed: false,
         }
     }
@@ -623,12 +628,22 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WsStream<S> {
         let this = self.as_mut().get_mut();
         // 先把上一次没写完的帧冲干净
         if let Poll::Ready(()) = this.poll_drain(cx)? {
+            // 上一轮返回 Pending 时已经把这一帧的载荷「接受」了，
+            // 调用方（write_all / yamux）会用同一个 buf 重试：只报已接受长度，
+            // 不能再 build_frame，否则同一份载荷会进两个二进制帧。
+            if let Some(accepted) = this.pending_write.take() {
+                return Poll::Ready(Ok(accepted));
+            }
             // 新数据：整帧写出去才算消费
             let frame = build_frame(OP_BINARY, buf, this.is_client);
             this.tx = frame;
             this.tx_off = 0;
+            this.pending_write = Some(buf.len());
             match this.poll_drain(cx)? {
-                Poll::Ready(()) => Poll::Ready(Ok(buf.len())),
+                Poll::Ready(()) => {
+                    this.pending_write = None;
+                    Poll::Ready(Ok(buf.len()))
+                }
                 Poll::Pending => Poll::Pending,
             }
         } else {
@@ -638,6 +653,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WsStream<S> {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.as_mut().get_mut();
+        // 不动 pending_write：即使 flush 把帧冲完了，调用方仍持有那次
+        // poll_write 返回 Pending 的 buf，下一次重试必须报已接受长度。
         match this.poll_drain(cx)? {
             Poll::Pending => Poll::Pending,
             Poll::Ready(()) => Pin::new(&mut this.inner).poll_flush(cx),

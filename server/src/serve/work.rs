@@ -604,7 +604,15 @@ pub(super) async fn handle_visitor(
     // UDP 编码用该 visitor 连接所属控制会话协商出的值（`ServerAccept::Visitor` 里带过来）
     if entry.proxy_type == "sudp" {
         info!(proxy = %proxy_name, kind = "sudp", "SUDP visitor 接入成功，开始 UDP 帧中继");
-        spawn_sudp_bridge(conn, work, registry.clone(), proxy_name.clone());
+        spawn_sudp_bridge(
+            conn,
+            work,
+            registry.clone(),
+            proxy_name.clone(),
+            visitor_user,
+            session.run_id().to_string(),
+            SocketAddr::from(([0, 0, 0, 0], 0)),
+        );
         return Ok(());
     }
 

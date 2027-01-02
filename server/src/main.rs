@@ -146,7 +146,8 @@ async fn main() -> Result<()> {
     //
     // 所以这里只能在**启动期**把风险摆出来。不拒绝启动：用户的既有部署
     // 可能正用着某个短 token，直接拒绝会比漏洞本身更难处理。
-    check_token_strength(&cfg);
+    // 先初始化日志再告警：原先 `check_token_strength` 在 init_tracing 之前，
+    // 所有 tracing::warn! 都被静默丢弃（审计项）。
 
     let level = cli
         .log_level
@@ -191,6 +192,8 @@ async fn main() -> Result<()> {
             );
         }
     }
+    // 日志就绪后再做弱 token 告警（看的是 effective_auth() 生效值，含 [auth] token）
+    check_token_strength(&cfg);
 
     // 官方 frp 支持、但 nfrp **未实现**的字段：官方 frps 默认 strict 解析，
     // 未知字段直接报错；NFrp 的 serde 不拒绝未知字段，于是它们被**静默吞掉**。
@@ -394,7 +397,9 @@ fn rbac_identity_is_unverifiable(cfg: &ServerConfig) -> bool {
 /// 这里只告警、不拒绝启动 —— 既有部署可能正在用短 token，
 /// 直接拦下来会比风险本身造成更大的破坏。但要把"为什么危险"说清楚。
 fn check_token_strength(cfg: &ServerConfig) {
-    let token = cfg.token.trim();
+    // 必须检查**实际生效**的 token：管理员可能把它写在 `[auth]` 段里，
+    // 顶层 `cfg.token` 此时是空的，原实现会直接跳过（审计项）。
+    let token = cfg.effective_auth().token.trim().to_string();
     if token.is_empty() {
         return; // 空 token 走上面那条"未配置 token"的告警，别重复报
     }
@@ -414,10 +419,10 @@ fn check_token_strength(cfg: &ServerConfig) {
     ];
     let lower = token.to_ascii_lowercase();
     if PLACEHOLDERS.contains(&lower.as_str()) {
+        // 占位值本身人尽皆知，不回显原文；真正的机密更不能进日志。
         tracing::warn!(
-            "token 是示例里的占位值（{:?}）—— 这等于没有设置 token：\
-             任何看过示例配置的人都能直接连上本服务端。请换成随机串。",
-            token
+            "token 是示例里的占位值 —— 这等于没有设置 token：\
+             任何看过示例配置的人都能直接连上本服务端。请换成随机串。"
         );
     }
 
@@ -543,13 +548,15 @@ fn validate(cfg: &ServerConfig) -> Result<()> {
     //
     // 四个判据现在共用 `nfrp_common::config::has_dashboard_creds()` 这一个真源
     //   （本处 + 热重载闸门 + 暴露判定 + 客户端 webServer 校验）。
-    if cfg.dashboard_port.is_some()
-        && !nfrp_common::config::has_dashboard_creds(&cfg.dashboard_user, &cfg.dashboard_pwd)
-    {
+    // 必须与运行期同口径用 effective_*()（含 `[webServer]` 回退），
+    // 否则通过 `[webServer]` 开面板 + 清空顶层 dashboard_user 会绕过这道闸（审计项）。
+    let eff_port = cfg.effective_dashboard_port();
+    let (eff_user, eff_pwd) = cfg.effective_dashboard_creds();
+    if eff_port.is_some() && !nfrp_common::config::has_dashboard_creds(&eff_user, &eff_pwd) {
         let loopback = nfrp_common::util::is_loopback_addr(&cfg.bind_addr);
         if loopback {
             tracing::warn!(
-                "面板未配置完整凭据（dashboard_user / dashboard_pwd 需同时非空）—— \
+                "面板未配置完整凭据（dashboard_user / dashboard_pwd 或 [webServer] user/password 需同时非空）—— \
                  当前只监听回环地址 {}，仅本机可访问。",
                 cfg.bind_addr
             );
@@ -561,7 +568,7 @@ fn validate(cfg: &ServerConfig) -> Result<()> {
                  请二选一：① 配置 dashboard_user + dashboard_pwd（两者都不能为空）；\
                  ② 把 bind_addr 设成 127.0.0.1 只让本机访问；\
                  ③ 确实要裸奔就显式写 allow_insecure_dashboard = true（自担风险）。",
-                cfg.dashboard_port.unwrap_or_default(),
+                eff_port.unwrap_or_default(),
                 cfg.bind_addr
             );
         }

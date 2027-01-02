@@ -30,6 +30,10 @@ use crate::error::{Error, Result};
 
 /// v1 头部的长度上限（规范里写死 107，含结尾 CRLF）。
 pub const V1_MAX_LEN: usize = 107;
+/// v2 地址块上限（16 + 4 + 2×(16+2) = 56，含 TLV 时规范默认 4096，
+/// 但 NFrp 只实现固定地址块，TLV 一律不消费 ⇒ 限制在 56 字节内，
+/// 防止对端用 65535 字节长度字段让 `sniff` 无限等待更多字节）。
+pub const V2_MAX_ADDR_LEN: usize = 56;
 
 /// v2 的 12 字节固定签名。
 pub const V2_SIGNATURE: [u8; 12] = [
@@ -204,6 +208,11 @@ pub fn encode_v2_local() -> Vec<u8> {
 /// 调用方应跳过这 `n` 个字节。`n == 0` 是个特殊信号：**看起来像但还没收全**，
 /// 调用方应继续读一段再 `sniff`。
 ///
+/// 审计项：此前签名匹配但 `decode_v2` 任何 Err 都返回「没收全 (Unknown, 0)」，
+/// 对端只发 12 字节签名 + 一个 65535 的地址长度就能让 `sniff` 永远等下去，
+/// 或把畸形头误判成「非 PROXY」放进应用数据。现在区分「长度不足」与「明确非法」：
+/// 只有 `NeedMore` 时返回 0，明确非法时返回 `Some((Unknown, 16))` 让调用方拒绝连接。
+///
 /// 之所以用 `n == 0` 而不是 `None` 表达"没收全"：`None` 一旦被调用方理解成
 /// "不是 PROXY 头"，它会把这半截二进制当成应用数据吐给后端 —— 这正是
 /// PROXY 协议最经典的注入漏洞。区分开才不会误判。
@@ -218,8 +227,10 @@ pub fn sniff(buf: &[u8]) -> Option<(Header, usize)> {
         }
         return match decode_v2(buf) {
             Ok((h, n)) => Some((h, n)),
-            // 签名对了但长度还不够（local 地址 / TLVs 没收全）
-            Err(_) => Some((Header::Unknown, 0)),
+            Err(Error::Protocol(ref s)) if s.contains("被截断") => Some((Header::Unknown, 0)),
+            // 签名对了但头明确非法（长度超限 / 版本或命令不支持）⇒ 拒绝连接，
+            // 不能一直等更多字节，也不能把残留二进制当应用数据转发。
+            Err(_) => Some((Header::Unknown, 16)),
         };
     }
     // v1 一定以 "PROXY " 开头（6 字节）。前缀本身可能还没收全。
@@ -323,6 +334,11 @@ pub fn decode_v2(buf: &[u8]) -> Result<(Header, usize)> {
     let cmd = ver_cmd & 0x0f;
     let fam_proto = buf[13];
     let addr_len = u16::from_be_bytes([buf[14], buf[15]]) as usize;
+    if addr_len > V2_MAX_ADDR_LEN {
+        return Err(Error::Protocol(format!(
+            "PROXY v2 地址块超长：{addr_len} > {V2_MAX_ADDR_LEN}"
+        )));
+    }
     let total = 16 + addr_len;
     if buf.len() < total {
         return Err(Error::Protocol("PROXY v2 地址块被截断".into()));
@@ -570,5 +586,23 @@ mod tests {
         assert!(decode_v2(&raw).is_err());
         let raw2 = encode_v2(&s, &d, Transport::Stream).unwrap();
         assert!(decode_v2(&raw2[..20]).is_err(), "地址块被截断要报错");
+    }
+
+    /// 审计项：v2 声明超长地址块时不得让 `sniff` 无限等待，
+    /// 明确非法头要返回非零消费长度供调用方拒绝连接。
+    #[test]
+    fn v2_超长地址块不得无限等待() {
+        let mut raw = V2_SIGNATURE.to_vec();
+        raw.extend_from_slice(&[0x21, 0x11, 0xff, 0xff]); // 65535 字节地址块
+        assert!(decode_v2(&raw).is_err(), "超长地址块必须拒绝");
+        assert_eq!(
+            sniff(&raw),
+            Some((Header::Unknown, 16)),
+            "明确非法的 v2 头必须报非零消费长度，不能一直等"
+        );
+        // 长度合法但只收到半截地址：继续等待
+        let mut short = V2_SIGNATURE.to_vec();
+        short.extend_from_slice(&[0x21, 0x11, 0x00, 0x0c, 1, 2, 3]);
+        assert_eq!(sniff(&short), Some((Header::Unknown, 0)));
     }
 }

@@ -17,6 +17,8 @@ pub struct Tun {
     pub(crate) rx: mpsc::Receiver<Vec<u8>>,
     /// 拆包用（一次 `poll_read` 只交一个包，剩下的留着）。
     pub(crate) pending: Option<Vec<u8>>,
+    /// 后台读线程句柄：Drop 时 join，确保它不再碰 session / stop_event。
+    pub(crate) reader: Option<std::thread::JoinHandle<()>>,
 }
 
 // SAFETY：`adapter` / `session` / `stop_event` 都是 Win32 句柄，句柄本身
@@ -86,7 +88,7 @@ impl Tun {
 
         // 读线程：等事件 → 取包 → 推通道
         let (tx, rx) = mpsc::channel::<Vec<u8>>(256);
-        {
+        let reader = {
             let api = api.clone();
             let session_raw = session as usize;
             let read_raw = read_event as usize;
@@ -138,8 +140,8 @@ impl Tun {
                         }
                     }
                 })
-                .map_err(|e| anyhow::anyhow!("启动 Wintun 读线程失败：{e}"))?;
-        }
+                .map_err(|e| anyhow::anyhow!("启动 Wintun 读线程失败：{e}"))?
+        };
 
         Ok(Self {
             api,
@@ -150,6 +152,7 @@ impl Tun {
             mtu,
             rx,
             pending: None,
+            reader: Some(reader),
         })
     }
 

@@ -61,6 +61,23 @@ pub mod kind {
     pub const VNET_LEAVE: &str = "vnet_leave";
 }
 
+/// 单个审计字段的最大字节数（审计 36：防止单条事件体积无界）。
+const MAX_AUDIT_FIELD_BYTES: usize = 512;
+
+/// 清洗审计字段：截断到 [`MAX_AUDIT_FIELD_BYTES`]（按字符边界），
+/// 控制字符（`\n` / `\r` / `\0` / 其它 C0）一律换成空格。
+fn sanitize_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(MAX_AUDIT_FIELD_BYTES));
+    for c in s.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len() + c.len_utf8() > MAX_AUDIT_FIELD_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// 一条审计事件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
@@ -248,10 +265,19 @@ impl AuditLog {
     }
 
     /// 记一条。**从不返回错误** —— 审计写不进去不该让业务失败。
-    pub fn record(&self, ev: AuditEvent) {
+    pub fn record(&self, mut ev: AuditEvent) {
         if !self.enabled {
             return;
         }
+        // 审计 36：客户端可控字段（user / 代理名 / detail…）原样落盘
+        // ⇒ 单条事件体积无界，控制字符还能在文本查看器里伪造行。
+        // 统一截断 + 去控制字符后再进内存与文件。
+        ev.kind = sanitize_field(&ev.kind);
+        ev.client = sanitize_field(&ev.client);
+        ev.user = sanitize_field(&ev.user);
+        ev.ip = sanitize_field(&ev.ip);
+        ev.target = sanitize_field(&ev.target);
+        ev.detail = sanitize_field(&ev.detail);
         self.total.fetch_add(1, Ordering::Relaxed);
 
         // 1) 内存环形缓冲
@@ -473,6 +499,27 @@ fn url_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// 审计 36：超长字段必须被截断，控制字符必须被替换（防日志伪造 / 体积无界）。
+    #[test]
+    fn 审计字段超长与控制字符被清洗() {
+        let long = "a".repeat(10_000);
+        let got = sanitize_field(&long);
+        assert_eq!(got.len(), MAX_AUDIT_FIELD_BYTES, "超长字段必须被截断");
+
+        let forged = sanitize_field("evil\nuser\r\n[2027-01-01] login ok");
+        assert!(
+            !forged.contains('\n') && !forged.contains('\r'),
+            "{forged:?}"
+        );
+        assert!(forged.starts_with("evil user"), "{forged:?}");
+
+        // 多字节字符不能截在中间（必须仍是合法 UTF-8 且不超过上限）
+        let zh = "中".repeat(1_000);
+        let got = sanitize_field(&zh);
+        assert!(got.len() <= MAX_AUDIT_FIELD_BYTES);
+        assert_eq!(got.chars().count(), MAX_AUDIT_FIELD_BYTES / 3);
+    }
+
     use super::*;
     use nfrp_common::security::AuditConfig;
 

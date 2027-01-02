@@ -162,6 +162,7 @@ async fn session(
         .with_context(|| format!("服务端返回的地址无法解析：{:?}", resp.address))?;
     let sub = Subnet::parse(&resp.subnet)
         .with_context(|| format!("服务端返回的网段无法解析：{:?}", resp.subnet))?;
+    check_assigned_subnet(&sub)?;
     let mtu = if resp.mtu == 0 { 1400 } else { resp.mtu };
     let spec = format!("{ip}/{}", sub.prefix());
 
@@ -253,6 +254,21 @@ async fn relay(stream: TcpStream, tun: &mut Tun) -> Result<()> {
     }
 }
 
+/// 审计 57：服务端下发的网段前缀必须足够窄。
+///
+/// `prefix = 0` 时 `Subnet::parse` 会得到 `0.0.0.0/0`，客户端据此给网卡配
+/// `{ip}/0` —— 等于装进一条默认路由，全部流量被导进隧道（服务端或中间人
+/// 可借此劫持 / 黑洞客户端网络）。这里要求至少 /8。
+fn check_assigned_subnet(sub: &Subnet) -> anyhow::Result<()> {
+    if sub.prefix() < 8 {
+        anyhow::bail!(
+            "服务端返回的网段前缀过小（/{}，至少 /8），拒绝建卡",
+            sub.prefix()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +304,18 @@ mod tests {
             reconnect_delay(Duration::from_secs(3600), 1),
             MAX_RECONNECT_DELAY
         );
+    }
+
+    /// 审计 57：prefix 过小（尤其 /0）会被装成默认路由，必须拒绝建卡。
+    #[test]
+    fn 服务端下发的过宽网段必须拒绝() {
+        for bad in ["10.0.0.0/0", "0.0.0.0/0", "10.0.0.0/7"] {
+            let sub = Subnet::parse(bad).unwrap();
+            assert!(check_assigned_subnet(&sub).is_err(), "{bad} 必须被拒");
+        }
+        for good in ["100.64.0.0/24", "10.0.0.0/8", "172.16.0.0/12"] {
+            let sub = Subnet::parse(good).unwrap();
+            assert!(check_assigned_subnet(&sub).is_ok(), "{good} 应放行");
+        }
     }
 }

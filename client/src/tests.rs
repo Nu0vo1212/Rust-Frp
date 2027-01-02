@@ -251,7 +251,7 @@ serverPort = 30000
 user = '2569'
 
 [metadatas]
-token = 'x8p5mo0u8ips3lmohc67r58mejp7uthf'
+token = 'fixture-metadata-token-placeholder'
 
 [[proxies]]
 name = 'c0462d9ce7e44bce97e626c4ae880905'
@@ -312,7 +312,7 @@ fn 代理级_metas_才上进注册报文() {
     // 登录 metas 里有 token
     assert_eq!(
         cfg.metas.get("token").map(String::as_str),
-        Some("x8p5mo0u8ips3lmohc67r58mejp7uthf")
+        Some("fixture-metadata-token-placeholder")
     );
     // 但代理级没有 → 注册报文里也不该有
     let m = NewProxy::from_config(&cfg.proxies[0], &cfg.user);

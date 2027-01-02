@@ -534,3 +534,37 @@ fn 正常大小消息仍然收得到() {
     }
     assert_eq!(s.recv().as_deref(), Some(&b"hello world"[..]));
 }
+
+/// 审计 28：非法 KCP 头（cmd 不在 4 种合法值里 / len 越界）不得建立会话。
+#[tokio::test]
+async fn 非法_kcp_头不得建立会话() {
+    let listener = Arc::new(
+        KcpListener::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap(),
+    );
+    let addr = listener.local_addr().unwrap();
+    let sk = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // ① cmd 非法（0）
+    let mut bad_cmd = vec![0u8; HEADER];
+    bad_cmd[0..4].copy_from_slice(&1u32.to_le_bytes());
+    bad_cmd[4] = 0;
+    let _ = sk.send_to(&bad_cmd, addr).await;
+
+    // ② cmd 合法但 len 越界（声明 100 字节负载，实际只有头）
+    let mut bad_len = vec![0u8; HEADER];
+    bad_len[0..4].copy_from_slice(&2u32.to_le_bytes());
+    bad_len[4] = IKCP_CMD_PUSH;
+    bad_len[20..24].copy_from_slice(&100u32.to_le_bytes());
+    let _ = sk.send_to(&bad_len, addr).await;
+
+    let r = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        Arc::clone(&listener).accept(),
+    )
+    .await;
+    assert!(r.is_err(), "非法 KCP 头不得建立会话");
+    let g = listener.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(g.is_empty(), "会话表应保持为空");
+}

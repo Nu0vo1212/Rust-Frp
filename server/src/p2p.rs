@@ -319,7 +319,12 @@ pub async fn run_rendezvous(
             transport,
         }) = p2p::decode(&buf[..n])
         else {
-            debug!(%peer, "收到非法牵线报文，丢弃");
+            // 审计项：逐包 debug! 日志无速率限制，未认证 UDP 洪泛可写爆磁盘/日志管道。
+            static BAD_PKT_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let seq = BAD_PKT_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if seq < 20 || seq.is_multiple_of(1024) {
+                debug!(%peer, seq, "收到非法牵线报文，丢弃（日志已限速）");
+            }
             continue;
         };
         debug!(%peer, ?role, %sid, ?transport, "收到 HELLO");

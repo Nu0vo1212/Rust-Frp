@@ -161,6 +161,11 @@ pub fn parse_port_ranges(s: &str) -> std::result::Result<Vec<PortRange>, String>
     }
     for item in trimmed.split(',') {
         let item = item.trim();
+        // 空条目（含 "1000,,2000" / 末尾逗号）不能再静默当成"不限制"：
+        // 管理员写错一个逗号就会把白名单退化成全开（审计项）。
+        if item.is_empty() {
+            return Err("allowPorts 含空条目：请删除多余的逗号或空白项".to_string());
+        }
         let parts: Vec<&str> = item.split('-').collect();
         let num = |t: &str| -> std::result::Result<u16, String> {
             t.trim()

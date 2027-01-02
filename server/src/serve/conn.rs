@@ -88,6 +88,15 @@ pub(super) async fn handle_conn(
     cfg: Arc<ServerConfig>,
     registry: Arc<Registry>,
 ) -> Result<()> {
+    // 审计 42：TCP accept → 首字节探测 → TLS → yamux 建会话这条路径原先整段在
+    // 未认证并发闸门之外（名额只在 `handle_frp_stream` 里才取）。攻击者连上后
+    // 慢发/不发就能让探测阶段的任务无限堆积。这里在探测之前先取名额，并一路
+    // 传给 `handle_frp_stream`（`Preacquired`），避免重复取。
+    // 名额在 ACL 之前取：被 ACL 拒掉的连接会短暂占一个名额后立即归还。
+    let Some(permit) = acquire_preauth_slot(preauth_gate()).await else {
+        debug!(%peer, "未认证握手并发已达上限（{PREAUTH_MAX}），丢弃该连接");
+        return Ok(());
+    };
     // 第零层：WebSocket 嗅探。**必须在 TLS 之前**，理由见 [`WS_PREFIX`]。
     //
     // 只先读 1 个字节：不是 `G` 就立刻还回去、原样往下走，
@@ -133,13 +142,29 @@ pub(super) async fn handle_conn(
                 .context("WebSocket 升级失败（关闭连接）")?;
             info!(%peer, "WebSocket 控制连接已建立");
             // 升级之后就是一条普通流：yamux（若开启）与 frp 握手照旧。
-            return handle_stream(Box::pin(ws), peer, cfg, registry, false).await;
+            return handle_stream(
+                Box::pin(ws),
+                peer,
+                cfg,
+                registry,
+                false,
+                PreauthSlot::Preacquired(permit),
+            )
+            .await;
         }
         let stream: BoxStream = Box::pin(PrefixedStream::new(head, stream));
         let stream = frp::tls::accept_server(stream, true, cfg.tls_force)
             .await
             .context("TLS 协商失败")?;
-        return handle_stream(stream, peer, cfg, registry, false).await;
+        return handle_stream(
+            stream,
+            peer,
+            cfg,
+            registry,
+            false,
+            PreauthSlot::Preacquired(permit),
+        )
+        .await;
     }
 
     let stream: BoxStream = Box::pin(PrefixedStream::new(vec![first[0]], stream));
@@ -147,7 +172,15 @@ pub(super) async fn handle_conn(
     let stream = frp::tls::accept_server(stream, true, cfg.tls_force)
         .await
         .context("TLS 协商失败")?;
-    handle_stream(stream, peer, cfg, registry, false).await
+    handle_stream(
+        stream,
+        peer,
+        cfg,
+        registry,
+        false,
+        PreauthSlot::Preacquired(permit),
+    )
+    .await
 }
 
 /// 在一条已就绪的流上继续分层。
@@ -161,9 +194,10 @@ pub(super) async fn handle_stream(
     cfg: Arc<ServerConfig>,
     registry: Arc<Registry>,
     secure: bool,
+    admission: PreauthSlot,
 ) -> Result<()> {
     if secure {
-        return handle_frp_stream(stream, peer, cfg, registry, PreauthSlot::Deferred, None).await;
+        return handle_frp_stream(stream, peer, cfg, registry, admission, None).await;
     }
 
     // 第二层：yamux（可选）。自动探测，兼容 tcpMux=true / false 的客户端。
@@ -186,7 +220,9 @@ pub(super) async fn handle_stream(
             return Ok(());
         }
         if first[0] == YAMUX_VERSION_BYTE {
-            // yamux 会话：每个 stream 都是一条独立的 frp 连接
+            // yamux 会话：每个 stream 都是一条独立的 frp 连接。
+            // 外层名额由这条会话持有到结束（每条流仍各自取名额，见下）。
+            let _session_permit = admission;
             let session_authed: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
             // yamux 保活：0 = 关闭。
             let mut acceptor = frp::mux::serve(
@@ -247,10 +283,10 @@ pub(super) async fn handle_stream(
             return Ok(());
         }
         let stream: BoxStream = Box::pin(PrefixedStream::new(vec![first[0]], stream));
-        return handle_frp_stream(stream, peer, cfg, registry, PreauthSlot::Deferred, None).await;
+        return handle_frp_stream(stream, peer, cfg, registry, admission, None).await;
     }
 
-    handle_frp_stream(stream, peer, cfg, registry, PreauthSlot::Deferred, None).await
+    handle_frp_stream(stream, peer, cfg, registry, admission, None).await
 }
 
 /// 在一条流上完成 frp v2 握手并分发到控制连接 / 工作连接。

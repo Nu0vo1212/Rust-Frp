@@ -166,11 +166,16 @@ async fn query(
         .with_context(|| format!("向 DNS {server} 发送查询失败"))?;
 
     let mut buf = vec![0u8; MAX_RESP];
-    let (n, _from) = tokio::time::timeout(QUERY_TIMEOUT, sock.recv_from(&mut buf))
+    let (n, from) = tokio::time::timeout(QUERY_TIMEOUT, sock.recv_from(&mut buf))
         .await
         .map_err(|_| anyhow!("等 DNS {server} 的应答超时（{}s）", QUERY_TIMEOUT.as_secs()))?
         .with_context(|| format!("从 DNS {server} 收应答失败"))?;
 
+    // 应答必须来自我们查询的那个服务器：_from 原先被丢弃，
+    // 任意第三方都能抢在真 DNS 前回伪造应答（审计项）。
+    if from != server {
+        bail!("DNS 应答来源不符：期望 {server}，实际 {from}");
+    }
     parse_response(&buf[..n], id, name, qtype)
 }
 

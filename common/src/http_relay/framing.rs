@@ -72,6 +72,9 @@ pub fn connection_tokens(parts: &HeadParts) -> Vec<String> {
 ///
 /// 返回 `Err(原因)`，调用方负责回 400。
 pub fn validate_request_framing(req: &HeadParts) -> Result<(), String> {
+    if req.count("transfer-encoding") > 1 {
+        return Err("重复的 Transfer-Encoding 头（走私风险）".to_string());
+    }
     let has_te = req.get("transfer-encoding").is_some();
     let cl_count = req.count("content-length");
     if has_te && cl_count > 0 {
@@ -121,6 +124,9 @@ pub fn validate_response_framing(resp: &HeadParts) -> Result<(), String> {
     // HEAD 请求的响应由调用方另行处理，这里只管报头本身的自洽性。
     if has_no_body(resp) {
         return Ok(());
+    }
+    if resp.count("transfer-encoding") > 1 {
+        return Err("响应带重复的 Transfer-Encoding 头（走私风险）".to_string());
     }
     let has_te = resp.get("transfer-encoding").is_some();
     let cl_count = resp.count("content-length");

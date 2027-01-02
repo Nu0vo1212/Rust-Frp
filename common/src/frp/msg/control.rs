@@ -264,7 +264,7 @@ pub struct CloseProxy {
     pub proxy_name: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct NewWorkConn {
     #[serde(default, skip_serializing_if = "is_empty_str")]
     pub run_id: String,
@@ -282,6 +282,37 @@ pub struct NewWorkConn {
     #[cfg(feature = "nlink")]
     #[serde(rename = "_nlink", default, skip_serializing_if = "Option::is_none")]
     pub nlink: Option<String>,
+}
+
+/// `Debug` 输出绝不回显认证凭证（`privilege_key` / NLink 身份令牌）。
+/// serde 线上格式完全不受影响（只改 `Debug` impl）。
+pub(crate) fn redact_debug(s: &str) -> String {
+    if s.is_empty() {
+        "<empty>".to_string()
+    } else {
+        format!("<redacted:{} chars>", s.chars().count())
+    }
+}
+
+impl std::fmt::Debug for NewWorkConn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("NewWorkConn");
+        d.field("run_id", &self.run_id)
+            .field("privilege_key", &redact_debug(&self.privilege_key))
+            .field("timestamp", &self.timestamp);
+        #[cfg(feature = "nlink")]
+        d.field("nlink", &self.nlink.as_deref().map(redact_debug));
+        d.finish()
+    }
+}
+
+impl std::fmt::Debug for Ping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ping")
+            .field("privilege_key", &redact_debug(&self.privilege_key))
+            .field("timestamp", &self.timestamp)
+            .finish()
+    }
 }
 
 impl NewWorkConn {
@@ -315,7 +346,7 @@ pub struct StartWorkConn {
     pub error: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Ping {
     #[serde(default, skip_serializing_if = "is_empty_str")]
     pub privilege_key: String,

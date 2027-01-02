@@ -97,16 +97,29 @@ mod has_no_auth_tests {
 /// 这条测试保证：**即使有人这么写，也打不出密钥**。
 #[test]
 fn debug_输出不得泄漏服务端密钥() {
+    // 审计 4：断言串与结构体赋值必须同源（常量），否则容易写成
+    // "断言串从未进入结构体" ⇒ 否定断言恒真。
+    const TOKEN: &str = "SUPER-SECRET-TOKEN-XYZ";
+    const PANEL_PWD: &str = "PANEL-PASSWORD-123";
     let c = ServerConfig {
-        token: "SUPER-SECRET-TOKEN-XYZ".into(),
+        token: TOKEN.into(),
         dashboard_user: "admin".into(),
-        dashboard_pwd: "PANEL-PASSWORD-123".into(),
+        dashboard_pwd: PANEL_PWD.into(),
         ..Default::default()
     };
 
     let s = format!("{c:?}");
-    assert!(!s.contains("SUPER-SECRET-TOKEN-XYZ"), "token 泄漏了：{s}");
-    assert!(!s.contains("PANEL-PASSWORD-123"), "面板口令泄漏了：{s}");
+    assert!(!s.contains(TOKEN), "token 泄漏了：{s}");
+    assert!(!s.contains(PANEL_PWD), "面板口令泄漏了：{s}");
+    // 非恒真自证：字段确实被 Debug 打印了（有字段名 + 脱敏标记）
+    assert!(
+        s.contains("token"),
+        "Debug 应打印 token 字段（脱敏后）：{s}"
+    );
+    assert!(
+        s.contains("dashboard_pwd"),
+        "Debug 应打印 dashboard_pwd 字段（脱敏后）：{s}"
+    );
     // 但应当看得出"配了多长"，便于排障
     assert!(s.contains("redacted"), "应当保留可排障的脱敏标记：{s}");
     // 用户名这类非机密信息可以保留
@@ -128,26 +141,38 @@ fn debug_输出不得泄漏认证配置的密钥() {
 /// 客户端配置里的 token / webServer 口令 / 代理 secret_key 都要脱敏。
 #[test]
 fn debug_输出不得泄漏客户端密钥() {
+    // 审计 5：断言串与结构体赋值同源；并补上原先缺失的 secret_key 断言
+    //（它是该用例里唯一被赋了真值却没断言"不得泄漏"的密钥）。
+    const TOKEN: &str = "CLIENT-TOKEN-ABC";
+    const WEB_PWD: &str = "WEB-PASSWORD-456";
+    const SECRET_KEY: &str = "PROXY-SECRET-KEY";
     let c = ClientConfig {
-        token: "CLIENT-TOKEN-ABC".into(),
+        token: TOKEN.into(),
         web_server: WebServerConfig {
-            password: "WEB-PASSWORD-456".into(),
+            password: WEB_PWD.into(),
             ..Default::default()
         },
         proxies: vec![ProxyConfig {
             name: "p1".into(),
             proxy_type: "stcp".into(),
-            secret_key: "PROXY-SECRET-KEY".into(),
+            secret_key: SECRET_KEY.into(),
             ..Default::default()
         }],
         ..Default::default()
     };
 
     let s = format!("{c:?}");
-    assert!(!s.contains("CLIENT-TOKEN-ABC"), "客户端 token 泄漏了：{s}");
-    assert!(!s.contains("WEB-PASSWORD-456"), "Web 口令泄漏了：{s}");
+    assert!(!s.contains(TOKEN), "客户端 token 泄漏了：{s}");
+    assert!(!s.contains(WEB_PWD), "Web 口令泄漏了：{s}");
+    assert!(!s.contains(SECRET_KEY), "代理 secret_key 泄漏了：{s}");
     // 代理是按数量展示的，不会展开 secret_key
     assert!(s.contains("proxies"), "{s}");
+    // 非恒真自证：字段确实被打印了（脱敏标记 + 字段名）
+    assert!(s.contains("redacted"), "应当保留可排障的脱敏标记：{s}");
+    assert!(
+        s.contains("web_server"),
+        "Debug 应打印 web_server 字段：{s}"
+    );
 }
 
 /// 序列化（serde）**不受影响** —— 脱敏只针对 Debug 输出。
@@ -156,15 +181,17 @@ fn debug_输出不得泄漏客户端密钥() {
 /// 功能就会输出假的密钥，那是另一种破坏。
 #[test]
 fn 脱敏不影响_serde_序列化() {
+    // 审计 6：断言串与结构体赋值同源，且做一次完整往返（原先只断言
+    // toml 文本里含某个串，串被换成占位符后会恒假）。
+    const TOKEN: &str = "ROUNDTRIP-TOKEN";
     let c = ServerConfig {
-        token: "ROUNDTRIP-TOKEN".into(),
+        token: TOKEN.into(),
         ..Default::default()
     };
     let text = toml::to_string(&c).unwrap();
-    assert!(
-        text.contains("ROUNDTRIP-TOKEN"),
-        "序列化必须保留真实 token：{text}"
-    );
+    assert!(text.contains(TOKEN), "序列化必须保留真实 token：{text}");
+    let back: ServerConfig = toml::from_str(&text).unwrap();
+    assert_eq!(back.token, TOKEN, "serde 往返后 token 必须一致");
 }
 
 // -----------------------------------------------------------------------

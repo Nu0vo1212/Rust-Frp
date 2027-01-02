@@ -5,12 +5,20 @@ use super::*;
 /// 取 [`SecurityContext`] 走 `registry` 而不是启动时捕获一份：配置热重载会
 /// **整体换掉**它（改 ACL / 改 token 不该要求重启），捕获一份就等于把热重载废了。
 pub async fn run(listener: TcpListener, hub: Arc<VnetHub>, registry: Arc<Registry>) {
+    // 审计项：vnet_port 原先无并发上限，未认证连接可无限占 task/fd。
+    const MAX_VNET_CONNS: usize = 256;
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_VNET_CONNS));
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
+                let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                    debug!(%peer, "VirtualNet 连接数已满，拒绝");
+                    continue;
+                };
                 let hub = hub.clone();
                 let sec = registry.security();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Err(e) = serve_conn(stream, peer, hub, sec).await {
                         debug!(%peer, "VirtualNet 连接结束：{e:#}");
                     }
@@ -251,6 +259,16 @@ pub(crate) async fn serve_conn(
                     //
                     // 安全姿态：这是 **fail-closed**（拒绝一切），不是放行，
                     //   所以不构成越权；主要损失是可用性与告警可信度。
+                    // 入站帧不得大于一个合法 IP 报文：否则 1 MiB 的帧会被
+                    // 原样放大广播给虚拟网内所有 peer（审计项）。
+                    if pkt.len() > nfrp_common::vnet::MAX_IP_PACKET {
+                        debug!(
+                            client = %session_key,
+                            len = pkt.len(),
+                            "VirtualNet 入站 IP 报文超过上限，丢弃"
+                        );
+                        continue;
+                    }
                     hub.route(&session_key, &pkt);
                 }
             }

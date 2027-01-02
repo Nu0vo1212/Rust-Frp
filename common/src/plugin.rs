@@ -110,7 +110,8 @@ impl PluginManager {
                 url: format!("{base}{path}"),
                 ops: cfg.ops.clone(),
                 opts: httpc::Options {
-                    // 官方 `TLSVerify` 默认 false ⇒ InsecureSkipVerify = true。
+                    // 官方 `TLSVerify` 默认 false；审计 44 已把默认改成校验，
+                    // 只有显式 `tlsVerify = false` 才跳过校验。
                     insecure_skip_verify: !cfg.tls_verify,
                     timeout_secs: 10,
                     ..Default::default()
@@ -405,6 +406,30 @@ mod tests {
         let mgr = PluginManager::from_config(&[cfg]).unwrap();
         assert_eq!(mgr.endpoints[0].url, "http://127.0.0.1:9000/handler");
         assert!(mgr.endpoints[0].opts.insecure_skip_verify);
+    }
+
+    /// 审计 44：https 插件端点默认必须校验证书（不再沿用官方“默认跳过”）。
+    #[test]
+    fn 插件端点默认校验证书() {
+        let mgr = PluginManager::from_config(&[HttpPluginConfig {
+            name: "p".into(),
+            addr: "https://plugin.example".into(),
+            ops: vec![OP_LOGIN.into()],
+            ..Default::default()
+        }])
+        .unwrap();
+        assert!(
+            !mgr.endpoints[0].opts.insecure_skip_verify,
+            "默认必须校验证书"
+        );
+        // 显式关闭仍然生效
+        let mgr = PluginManager::from_config(&[HttpPluginConfig {
+            addr: "https://plugin.example".into(),
+            tls_verify: false,
+            ..Default::default()
+        }])
+        .unwrap();
+        assert!(mgr.endpoints[0].opts.insecure_skip_verify, "显式关闭仍生效");
     }
 
     #[test]

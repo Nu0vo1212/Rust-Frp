@@ -179,8 +179,12 @@ fn admin_base(cfg: &ClientConfig) -> Result<String> {
     Ok(format!("http://{host}:{}", cfg.web_server.port))
 }
 
-/// 读配置、算出管理界面地址。
-fn load_admin_base(a: &AdminArgs) -> Result<String> {
+/// 读配置、算出管理界面地址与鉴权头。
+///
+/// 审计项：`status` / `stop` 原先不带 `[webServer]` 的 Basic Auth，
+/// 也不带写操作必需的 `X-Nfrp-Client: 1`，导致配了凭据或调用 `stop`
+/// 时恒定 401 / 403。这里从同一份配置算出请求头。
+fn load_admin_context(a: &AdminArgs) -> Result<(String, Vec<(String, String)>)> {
     let path = a
         .config
         .clone()
@@ -190,14 +194,31 @@ fn load_admin_base(a: &AdminArgs) -> Result<String> {
     }
     let cfg =
         ClientConfig::load(&path).with_context(|| format!("读取配置 {} 失败", path.display()))?;
-    admin_base(&cfg)
+    let base = admin_base(&cfg)?;
+    let mut headers = Vec::new();
+    let user = cfg.web_server.user.trim();
+    if !user.is_empty() {
+        use base64::Engine;
+        let raw = format!("{}:{}", user, cfg.web_server.password);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw.as_bytes());
+        headers.push(("Authorization".to_string(), format!("Basic {encoded}")));
+    }
+    Ok((base, headers))
+}
+
+fn as_borrowed(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect()
 }
 
 /// `status` 子命令：打印运行中客户端的状态（走本地管理界面 API）。
 pub(crate) async fn cmd_status(a: &AdminArgs) -> Result<()> {
-    let base = load_admin_base(a)?;
+    let (base, headers) = load_admin_context(a)?;
     let url = format!("{base}/api/status");
-    let resp = nfrp_common::httpc::get(&url, &[], &Default::default())
+    let hs = as_borrowed(&headers);
+    let resp = nfrp_common::httpc::get(&url, &hs, &Default::default())
         .await
         .with_context(|| format!("请求 {url} 失败（客户端没在跑？或 [webServer] 地址不对）"))?;
     println!("{}", String::from_utf8_lossy(&resp.body));
@@ -209,9 +230,11 @@ pub(crate) async fn cmd_status(a: &AdminArgs) -> Result<()> {
 
 /// `stop` 子命令：让运行中的客户端退出（走本地管理界面 API）。
 pub(crate) async fn cmd_stop(a: &AdminArgs) -> Result<()> {
-    let base = load_admin_base(a)?;
+    let (base, mut headers) = load_admin_context(a)?;
+    headers.push((super::web::CSRF_HEADER.to_string(), "1".to_string()));
     let url = format!("{base}/api/stop");
-    let resp = nfrp_common::httpc::request("POST", &url, &[], None, &Default::default())
+    let hs = as_borrowed(&headers);
+    let resp = nfrp_common::httpc::request("POST", &url, &hs, None, &Default::default())
         .await
         .with_context(|| format!("请求 {url} 失败（客户端没在跑？或 [webServer] 地址不对）"))?;
     println!("{}", String::from_utf8_lossy(&resp.body).trim());

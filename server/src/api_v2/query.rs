@@ -77,7 +77,7 @@ pub(crate) fn status_response(registry: &Registry) -> Response {
 
 pub(crate) fn clients_response(registry: &Registry, q: &Query) -> Result<Response, ApiError> {
     // 不带过滤条件即全平台枚举 ⇒ 必须显式 ?all=1
-    require_explicit_enumeration(q, "/api/v2/clients")?;
+    require_explicit_enumeration(q, "/api/v2/clients", &["user", "q"])?;
     let page = Page::from_query(q)?;
     let user = q.get("user").map(String::as_str).unwrap_or("");
     let needle = q
@@ -160,9 +160,14 @@ pub(crate) fn clients_response(registry: &Registry, q: &Query) -> Result<Respons
 ///
 /// `/status` 与 `/version` **不适用**本门槛：它们只回聚合计数、
 /// 不含任何租户标识。
-pub(crate) fn require_explicit_enumeration(q: &Query, what: &str) -> Result<(), ApiError> {
-    // 这些键任一非空都算"有过滤条件"（`kind`/`ok` 是 /audit 专有的）
-    let has_filter = ["user", "client", "q", "kind", "ok"]
+pub(crate) fn require_explicit_enumeration(
+    q: &Query,
+    what: &str,
+    filter_keys: &[&str],
+) -> Result<(), ApiError> {
+    // 审计 21：只认该端点**真正会生效**的过滤键 —— 否则传一个被忽略的键
+    // （例如给 /audit 传 `?q=`）就能绕过闸门导出全量数据。
+    let has_filter = filter_keys
         .iter()
         .any(|k| q.get(*k).is_some_and(|v| !v.trim().is_empty()));
     if has_filter {
@@ -188,7 +193,7 @@ pub(crate) fn require_explicit_enumeration(q: &Query, what: &str) -> Result<(), 
 
 pub(crate) fn proxies_response(registry: &Registry, q: &Query) -> Result<Response, ApiError> {
     // 全量枚举要显式确认
-    require_explicit_enumeration(q, "/api/v2/proxies")?;
+    require_explicit_enumeration(q, "/api/v2/proxies", &["user", "client", "q"])?;
     let page = Page::from_query(q)?;
     let user = q.get("user").map(String::as_str).unwrap_or("");
     let client = q.get("client").map(String::as_str).unwrap_or("");
@@ -237,7 +242,7 @@ pub(crate) fn proxies_response(registry: &Registry, q: &Query) -> Result<Respons
 
 pub(crate) fn visitors_response(registry: &Registry, q: &Query) -> Result<Response, ApiError> {
     // 全量枚举要显式确认
-    require_explicit_enumeration(q, "/api/v2/visitors")?;
+    require_explicit_enumeration(q, "/api/v2/visitors", &["q"])?;
     let page = Page::from_query(q)?;
     let needle = q
         .get("q")
@@ -274,29 +279,43 @@ pub(crate) fn visitors_response(registry: &Registry, q: &Query) -> Result<Respon
     ))
 }
 
-pub(crate) fn ports_response(registry: &Registry) -> Response {
+pub(crate) fn ports_response(registry: &Registry, q: &Query) -> Result<Response, ApiError> {
+    // 审计 22：`backends` 里是线上全名（带 `{user}.` 前缀）⇒ 会泄漏租户代理名；
+    // 此前 `/ports` 被当成"只含聚合计数"而豁免了枚举闸。现在同样要显式确认，
+    // 并支持 `?user=` 只看某个租户的端口（其它租户的端口整条隐藏）。
+    require_explicit_enumeration(q, "/api/v2/ports", &["user"])?;
+    let user = q.get("user").map(String::as_str).unwrap_or("");
+    let prefix = if user.is_empty() {
+        String::new()
+    } else {
+        format!("{user}.")
+    };
     let ports: Vec<serde_json::Value> = registry
         .reserved_ports()
         .into_iter()
-        .map(|p| {
+        .filter_map(|p| {
             // 同 group 的几个代理会共享一个端口，`backends` 就是它们 ——
             // 面板上"这个端口后面挂着谁"全靠它。
             let backends: Vec<serde_json::Value> = registry
                 .backend_loads(p)
                 .into_iter()
+                .filter(|(name, _)| prefix.is_empty() || name.starts_with(&prefix))
                 .map(
                     |(client_id, load)| serde_json::json!({ "client_id": client_id, "load": load }),
                 )
                 .collect();
-            serde_json::json!({ "port": p, "backends": backends })
+            if !prefix.is_empty() && backends.is_empty() {
+                return None;
+            }
+            Some(serde_json::json!({ "port": p, "backends": backends }))
         })
         .collect();
-    data_response(serde_json::Value::Array(ports))
+    Ok(data_response(serde_json::Value::Array(ports)))
 }
 
 pub(crate) fn audit_response(registry: &Registry, q: &Query) -> Result<Response, ApiError> {
     // 审计日志含全部租户的 run_id / user / IP ⇒ 全量枚举要显式确认
-    require_explicit_enumeration(q, "/api/v2/audit")?;
+    require_explicit_enumeration(q, "/api/v2/audit", &["user", "kind", "ok"])?;
     let page = Page::from_query(q)?;
     let ok = match q.get("ok") {
         Some(v) if !v.trim().is_empty() => Some(parse_bool(v.trim()).ok_or_else(|| {

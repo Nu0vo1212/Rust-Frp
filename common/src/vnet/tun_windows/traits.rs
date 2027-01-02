@@ -7,9 +7,13 @@ impl Drop for Tun {
         unsafe {
             SetEvent(self.stop_event);
         }
-        // 给它一点时间退出循环（读线程每轮都会被事件唤醒）
-        std::thread::sleep(std::time::Duration::from_millis(20));
-
+        // 必须 join 读线程，确保它已经退出，而不是靠 sleep 赌时间；
+        // 否则读线程可能仍在 drain 中，释放 session/adapter/stop_event 会 use-after-free。
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        // 读线程已退出，关掉接收端，释放内核句柄。
+        self.rx.close();
         unsafe {
             (self.api.end_session)(self.session);
             (self.api.close_adapter)(self.adapter);

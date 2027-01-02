@@ -310,6 +310,13 @@ impl<S: AsyncRead + Unpin> AsyncRead for ProxyStream<S> {
             // 解压
             match this.comp.as_mut() {
                 Some(c) => {
+                    // 输入缓冲也要有上界：遇到只发半截 chunk 的对端时不能无限堆积。
+                    if c.inbuf.len().saturating_add(data.len()) > SNAPPY_MAX_INBUF {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "snappy 输入缓冲超限",
+                        )));
+                    }
                     c.inbuf.extend_from_slice(&data);
                     let v = decode_available(c);
                     tracing::trace!(raw = data.len(), decoded = v.len(), "ProxyStream 解码");
@@ -338,6 +345,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for ProxyStream<S> {
 const SNAPPY_STREAM_ID: &[u8] = b"sNaPpY";
 /// 单个 chunk 的最大长度（framing 规范里 3 字节长度域，实际实现按 64 KiB 切）。
 const SNAPPY_MAX_CHUNK: usize = 16 * 1024 * 1024;
+/// 单次解码最多展开的明文字节数：16 MiB 压缩块可展开到 ~11 GiB
+/// （Snappy 最大压缩比约 6× 但可构造重复序列放大），故必须显式限幅（审计项）。
+const SNAPPY_MAX_DECODED_PER_READ: usize = 64 * 1024 * 1024;
+/// `inbuf` 上限：一次读 16 KiB，攒到 32 MiB 还不够一个 chunk 必然是异常流。
+const SNAPPY_MAX_INBUF: usize = 32 * 1024 * 1024;
 
 /// 从输入队列里尽可能多地解出明文。
 ///
@@ -381,12 +393,24 @@ fn decode_available(c: &mut CompState) -> Vec<u8> {
                 if rest.len() < 4 + clen {
                     break; // 数据还没收全
                 }
+                if out.len().saturating_add(clen) > SNAPPY_MAX_DECODED_PER_READ {
+                    tracing::warn!("单次 snappy 解压输出超过上限，放弃解压");
+                    c.inbuf.clear();
+                    return out;
+                }
                 // 规范：data 的前 4 字节是 CRC-32C，之后才是 payload。
                 //   （不是“负载 + 尾部 crc”，这一点差点就全盘错位。）
                 let payload = &rest[8..4 + clen];
                 if ctype == 0x00 {
                     match snap::raw::Decoder::new().decompress_vec(payload) {
-                        Ok(v) => out.extend_from_slice(&v),
+                        Ok(v) => {
+                            if out.len().saturating_add(v.len()) > SNAPPY_MAX_DECODED_PER_READ {
+                                tracing::warn!("snappy 解压放大超限，放弃解压");
+                                c.inbuf.clear();
+                                return out;
+                            }
+                            out.extend_from_slice(&v);
+                        }
                         Err(e) => {
                             tracing::warn!("snappy 块解压失败（跳过该块）：{e}");
                         }
@@ -594,6 +618,33 @@ mod tests {
 
         assert_eq!(got_at_server, c2s, "服务端收到的必须与客户端发出的完全一致");
         assert_eq!(got_at_client, s2c, "客户端收到的必须与服务端发出的完全一致");
+    }
+
+    /// 审计项：单块 snappy 解压不得放大到任意大（zip-bomb）。
+    #[test]
+    fn snappy_解压输出必须有上限() {
+        assert_eq!(SNAPPY_MAX_DECODED_PER_READ, 64 * 1024 * 1024);
+        // 构造一个声明为 16 MiB 但未压缩的 snappy framed chunk
+        // （0x01 + 3 字节长度含 4 字节 crc，内容全 0）。
+        let clen = SNAPPY_MAX_CHUNK;
+        let mut c = CompState {
+            enc: snap::write::FrameEncoder::new(Cursor::new(Vec::new())),
+            inbuf: vec![
+                0x01,
+                (clen & 0xff) as u8,
+                ((clen >> 8) & 0xff) as u8,
+                ((clen >> 16) & 0xff) as u8,
+            ],
+            out: Vec::new(),
+            out_pos: 0,
+        };
+        c.inbuf.resize(4 + clen, 0);
+        let out = decode_available(&mut c);
+        assert!(
+            out.is_empty(),
+            "超过解压上限必须拒绝展开，实际 {} 字节",
+            out.len()
+        );
     }
 
     #[test]

@@ -14,6 +14,8 @@ pub(crate) const ERROR_NO_MORE_ITEMS: Dword = 259;
 pub(crate) const ERROR_BUFFER_OVERFLOW: Dword = 111;
 pub(crate) const INFINITE: Dword = 0xFFFF_FFFF;
 pub(crate) const LOAD_WITH_ALTERED_SEARCH_PATH: Dword = 0x0000_0008;
+/// 只搜 System32（审计 47：不再让裸文件名走默认搜索顺序，那包含 CWD）。
+pub(crate) const LOAD_LIBRARY_SEARCH_SYSTEM32: Dword = 0x0000_0800;
 
 /// `GUID`（16 字节）。传全零给 Wintun 表示"自己生成一个"。
 #[repr(C)]
@@ -85,6 +87,11 @@ impl Drop for WintunApi {
 impl WintunApi {
     /// 按优先级找 `wintun.dll` 并取全函数表。
     pub(crate) fn load() -> anyhow::Result<Arc<Self>> {
+        // 审计 47：**不再从当前工作目录（CWD）加载，也不再让裸文件名走系统
+        // 默认搜索顺序**（那同样包含 CWD）—— 攻击者只要在进程的 CWD 放一个
+        // 恶意 `wintun.dll`，程序启动时就会加载它（DLL 预置 → 本地提权）。
+        // 现在只认：① 环境变量 NFRP_WINTUN_DLL 的显式路径；
+        // ② 可执行文件同目录；③ System32（显式 LOAD_LIBRARY_SEARCH_SYSTEM32）。
         let mut candidates: Vec<String> = Vec::new();
         if let Ok(p) = std::env::var("NFRP_WINTUN_DLL") {
             if !p.trim().is_empty() {
@@ -96,11 +103,6 @@ impl WintunApi {
                 candidates.push(dir.join("wintun.dll").to_string_lossy().into_owned());
             }
         }
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("wintun.dll").to_string_lossy().into_owned());
-        }
-        candidates.push("wintun.dll".to_string()); // 交给系统搜索路径（含 System32）
-
         let mut tried = Vec::new();
         for path in &candidates {
             let w = wide(path);
@@ -120,6 +122,27 @@ impl WintunApi {
                 Err(e) => {
                     unsafe { FreeLibrary(m) };
                     tried.push(format!("{path}（导出的函数不全：{e}）"));
+                }
+            }
+        }
+
+        // ③ System32：显式只搜系统目录（不走 CWD / PATH）
+        let w = wide("wintun.dll");
+        let m = unsafe {
+            LoadLibraryExW(
+                w.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if m.is_null() {
+            tried.push("System32\\wintun.dll".to_string());
+        } else {
+            match Self::from_module(m) {
+                Ok(api) => return Ok(Arc::new(api)),
+                Err(e) => {
+                    unsafe { FreeLibrary(m) };
+                    tried.push(format!("System32\\wintun.dll（导出的函数不全：{e}）"));
                 }
             }
         }

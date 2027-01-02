@@ -42,6 +42,9 @@ NFrp 是 [fatedier/frp](https://github.com/fatedier/frp) 的 Rust 重实现，**
 >
 > **质量与发版**：[QUALITY.md](QUALITY.md) —— 测试分布、CI 矩阵、依赖安全做到哪一步、
 > 发版闸门与人工核对清单。
+>
+> **安全策略与威胁模型**：[SECURITY.md](SECURITY.md) —— 漏洞私下报告渠道、支持版本、
+> 以及公网部署前必须了解的官方兼容边界。
 
 ## 安装
 

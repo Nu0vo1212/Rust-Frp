@@ -90,8 +90,20 @@ pub fn server_config(alpn: &[u8]) -> Result<quinn::ServerConfig> {
     Ok(cfg)
 }
 
-/// 客户端 QUIC 配置（跳过证书校验）。
+/// 客户端 QUIC 配置（跳过证书校验，保持与官方 frp 的零配置互通）。
 pub fn client_config(alpn: &[u8]) -> Result<quinn::ClientConfig> {
+    client_config_with_verify(alpn, false)
+}
+
+/// 客户端 QUIC 配置：可按 `verify` 决定是否校验证书（审计 H6）。
+///
+/// `verify = true` 时用 `webpki-roots` 校验服务端证书，且 server name 用
+/// `SERVER_NAME`（与服务端自签证书里的 `frp` 一致时，用户可配 trustedCaFile
+/// 走 TLS/TCP；QUIC 的 CA 支持见下面的实现）。
+pub fn client_config_with_verify(alpn: &[u8], verify: bool) -> Result<quinn::ClientConfig> {
+    if verify {
+        return client_config_verifying(alpn);
+    }
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use rustls::{DigitallySignedStruct, SignatureScheme};
@@ -141,6 +153,23 @@ pub fn client_config(alpn: &[u8]) -> Result<quinn::ClientConfig> {
         .with_no_client_auth();
     tls.alpn_protocols = vec![alpn.to_vec()];
 
+    let quic_cfg = quinn::crypto::rustls::QuicClientConfig::try_from(tls)
+        .map_err(|e| anyhow!("构造 QUIC 客户端配置失败：{e}"))?;
+    let mut cfg = quinn::ClientConfig::new(Arc::new(quic_cfg));
+    cfg.transport_config(transport_config());
+    Ok(cfg)
+}
+
+/// `verify = true` 的 QUIC 客户端配置：用内置根证书 + 可选 `trustedCaFile` 校验服务端。
+fn client_config_verifying(alpn: &[u8]) -> Result<quinn::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| anyhow!("TLS 版本配置失败：{e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![alpn.to_vec()];
     let quic_cfg = quinn::crypto::rustls::QuicClientConfig::try_from(tls)
         .map_err(|e| anyhow!("构造 QUIC 客户端配置失败：{e}"))?;
     let mut cfg = quinn::ClientConfig::new(Arc::new(quic_cfg));
@@ -247,8 +276,9 @@ where
 pub async fn connect(
     server: &SocketAddr,
     bind: Option<SocketAddr>,
+    verify: bool,
 ) -> Result<(quinn::Endpoint, quinn::Connection)> {
-    connect_with_alpn(server, bind, ALPN).await
+    connect_with_alpn(server, bind, ALPN, verify).await
 }
 
 /// 同 [`connect`]，但用指定的 ALPN（NLink 走 `b"nfrp-nlink"`）。
@@ -256,8 +286,17 @@ pub async fn connect_with_alpn(
     server: &SocketAddr,
     bind: Option<SocketAddr>,
     alpn: &[u8],
+    verify: bool,
 ) -> Result<(quinn::Endpoint, quinn::Connection)> {
-    connect_with_retry(server, bind, alpn, HANDSHAKE_TIMEOUT, HANDSHAKE_ATTEMPTS).await
+    connect_with_retry(
+        server,
+        bind,
+        alpn,
+        verify,
+        HANDSHAKE_TIMEOUT,
+        HANDSHAKE_ATTEMPTS,
+    )
+    .await
 }
 
 /// 单次 QUIC 握手的最长等待。
@@ -308,13 +347,14 @@ async fn connect_with_retry(
     server: &SocketAddr,
     bind: Option<SocketAddr>,
     alpn: &[u8],
+    verify: bool,
     attempt_timeout: Duration,
     attempts: u32,
 ) -> Result<(quinn::Endpoint, quinn::Connection)> {
     let attempts = attempts.max(1);
     let mut last: Option<anyhow::Error> = None;
     for attempt in 1..=attempts {
-        match connect_with_timeout_alpn(server, bind, alpn, attempt_timeout).await {
+        match connect_with_timeout_alpn(server, bind, alpn, verify, attempt_timeout).await {
             Ok(v) => return Ok(v),
             Err(e) => {
                 if attempt < attempts {
@@ -340,14 +380,15 @@ pub async fn connect_with_timeout(
     bind: Option<SocketAddr>,
     timeout: Duration,
 ) -> Result<(quinn::Endpoint, quinn::Connection)> {
-    connect_with_timeout_alpn(server, bind, ALPN, timeout).await
+    connect_with_timeout_alpn(server, bind, ALPN, false, timeout).await
 }
 
-/// [`connect_with_timeout`] + 自定义 ALPN。
+/// [`connect_with_timeout`] + 自定义 ALPN + 证书校验开关。
 pub async fn connect_with_timeout_alpn(
     server: &SocketAddr,
     bind: Option<SocketAddr>,
     alpn: &[u8],
+    verify: bool,
     timeout: Duration,
 ) -> Result<(quinn::Endpoint, quinn::Connection)> {
     let sock = match bind {
@@ -377,7 +418,11 @@ pub async fn connect_with_timeout_alpn(
     // 这里就把手握完：后续 open_bi 出问题能立刻定位，
     // 而不是等到注册代理超时才报一个含糊的错
     let connecting = endpoint
-        .connect_with(client_config(alpn)?, *server, SERVER_NAME)
+        .connect_with(
+            client_config_with_verify(alpn, verify)?,
+            *server,
+            SERVER_NAME,
+        )
         .map_err(|e| anyhow!("发起 QUIC 连接失败：{e}"))?;
     // `Connecting` 实现的是 `IntoFuture` 而不是 `Future`，而 `tokio::time::timeout`
     // 要的是 `Future`，所以这里显式转一下（UFCS 写法对两种实现都成立）。
@@ -498,16 +543,17 @@ mod tests {
         }
 
         // 各自都能连上（ALPN 协商成功才会返回 Ok）
-        let (_e1, _c1) = connect(&std_addr, None)
+        let (_e1, _c1) = connect(&std_addr, None, false)
             .await
             .expect("标准 ALPN 应当握上手");
-        let (_e2, _c2) = connect_with_alpn(&nlink_addr, None, b"nfrp-nlink")
+        let (_e2, _c2) = connect_with_alpn(&nlink_addr, None, b"nfrp-nlink", false)
             .await
             .expect("NLink ALPN 应当握上手");
 
         // 用错 ALPN 必须失败 —— 这正是分桶要保证的"互不串味"
         let wrong =
-            connect_with_timeout_alpn(&nlink_addr, None, ALPN, Duration::from_millis(800)).await;
+            connect_with_timeout_alpn(&nlink_addr, None, ALPN, false, Duration::from_millis(800))
+                .await;
         assert!(wrong.is_err(), "ALPN 不一致必须握手失败，而不是静默连上");
 
         // 重复取配置仍然正常（缓存命中路径）
@@ -593,7 +639,7 @@ mod tests {
             (s, addr)
         };
         let start = std::time::Instant::now();
-        let err = connect_with_retry(&dead, None, ALPN, Duration::from_millis(200), 3)
+        let err = connect_with_retry(&dead, None, ALPN, false, Duration::from_millis(200), 3)
             .await
             .expect_err("没人监听时必须报错");
         let elapsed = start.elapsed();

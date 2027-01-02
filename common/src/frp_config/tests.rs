@@ -224,14 +224,15 @@ transportProtocol = "tcp"
 }
 
 /// LoliaFRP 平台真实下发的配置（`GET /user/frpc/config`，Base64 解出来的原文）。
-/// 这份就是线上报 `missing field local_addr` 的那一份，一字未改。
+/// 这份就是线上报 `missing field local_addr` 的那一份；仅 `[metadatas] token`
+/// 换成占位符（审计 H1：真实凭据不入库），其余字段一字未改。
 pub(crate) const LOLIA_FRPC: &str = r#"
 serverAddr = 'cn-hz-2.qwq.fan'
 serverPort = 30000
 user = '2569'
 
 [metadatas]
-token = 'x8p5mo0u8ips3lmohc67r58mejp7uthf'
+token = 'fixture-metadata-token-placeholder'
 
 [[proxies]]
 name = 'c0462d9ce7e44bce97e626c4ae880905'
@@ -258,7 +259,7 @@ fn 原版_frp_配置应当可以直接解析() {
     //   否则服务端认不出隧道，只会回「FRPC 配置文件错误」
     assert_eq!(
         cfg.metas.get("token").map(String::as_str),
-        Some("x8p5mo0u8ips3lmohc67r58mejp7uthf")
+        Some("fixture-metadata-token-placeholder")
     );
 
     assert_eq!(cfg.proxies.len(), 1);

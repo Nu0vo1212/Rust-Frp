@@ -19,6 +19,13 @@ fn dot_segment_能识别() {
         "/public/../admin",
         "/public/%2e%2e/admin",
         "/public/%2E%2E/admin",
+        // 审计 9：编码的分隔符（%2f / %5c）不能绕过
+        "/public%2f..%2fadmin",
+        "/public%2F..%2Fadmin",
+        "/public%5c..%5cadmin",
+        "/public%5C..%5Cadmin",
+        "/public/%2e%2e%2fadmin",
+        "/public/..%2fadmin",
         "/./x",
         "/x/.",
         "/a/..",
@@ -30,6 +37,7 @@ fn dot_segment_能识别() {
         "/public/..hidden",
         "/public/a..b",
         "/public/v1.2.3/file",
+        "/public/%252e%252e/x",
         "/",
     ] {
         assert!(!has_dot_segment(good), "不该误伤：{good}");

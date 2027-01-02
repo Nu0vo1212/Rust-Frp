@@ -254,11 +254,12 @@ async fn 审计关闭时给出说明() {
 /// 读接口直接喂出了写接口所需的全部标识。
 #[tokio::test]
 async fn 读接口不得默认全量枚举() {
-    for path in [
-        "/api/v2/clients",
-        "/api/v2/proxies",
-        "/api/v2/visitors",
-        "/api/v2/audit",
+    for (path, filter) in [
+        ("/api/v2/clients", "?user=alice"),
+        ("/api/v2/proxies", "?user=alice"),
+        ("/api/v2/visitors", "?q=web"),
+        ("/api/v2/audit", "?user=alice"),
+        ("/api/v2/ports", "?user=alice"),
     ] {
         // 不带任何参数 ⇒ 必须 400，并告诉调用方怎么显式确认
         let r = route(&reg(), &cfg(), "GET", path, "", "")
@@ -277,21 +278,22 @@ async fn 读接口不得默认全量枚举() {
             .expect("v2 路径");
         assert_eq!(r.status, 200, "{path} 带 ?all=1 时应放行");
 
-        // 任一过滤条件 ⇒ 放行（不需要 all）
-        let r = route(&reg(), &cfg(), "GET", path, "?user=alice", "")
+        // 该端点真正生效的过滤条件 ⇒ 放行（不需要 all）
+        let r = route(&reg(), &cfg(), "GET", path, filter, "")
             .await
             .expect("v2 路径");
-        assert_eq!(r.status, 200, "{path} 带 ?user= 时应放行");
+        assert_eq!(r.status, 200, "{path} 带 {filter} 时应放行");
 
         // 空值不算过滤条件（`?user=` 与不传等价）
-        let r = route(&reg(), &cfg(), "GET", path, "?user=", "")
+        let empty = filter.split('=').next().unwrap_or("");
+        let r = route(&reg(), &cfg(), "GET", path, &format!("{empty}="), "")
             .await
             .expect("v2 路径");
-        assert_eq!(r.status, 400, "{path} 的 ?user= 为空时仍需显式确认");
+        assert_eq!(r.status, 400, "{path} 的 {empty}= 为空时仍需显式确认");
     }
 
     // `/status` 与 `/version` 只回聚合计数 ⇒ **不适用**该门槛
-    for path in ["/api/v2/status", "/api/v2/version", "/api/v2/ports"] {
+    for path in ["/api/v2/status", "/api/v2/version"] {
         let r = route(&reg(), &cfg(), "GET", path, "", "")
             .await
             .expect("v2 路径");
@@ -395,11 +397,46 @@ async fn 脱敏开关不影响成功响应() {
 
 #[tokio::test]
 async fn 端口列表可枚举() {
-    let r = route(&reg(), &cfg(), "GET", "/api/v2/ports", "", "")
+    // 审计 22：/ports 的 backends 带租户代理名 ⇒ 同样受枚举闸约束
+    let r = route(&reg(), &cfg(), "GET", "/api/v2/ports", "?all=1", "")
         .await
         .expect("v2 路径");
+    assert_eq!(r.status, 200);
     let v = body_of(&r);
     assert!(v["data"].is_array());
+}
+
+/// 审计 21：只有端点**真正使用**的过滤键才算"有过滤条件"，
+/// 传一个会被忽略的键（如给 /audit 传 `?q=`）不得绕过枚举闸。
+#[tokio::test]
+async fn 被忽略的过滤键不得绕过枚举闸() {
+    for (path, ignored) in [
+        ("/api/v2/audit", "?q=whatever"),
+        ("/api/v2/audit", "?client=whatever"),
+        ("/api/v2/visitors", "?user=alice"),
+        ("/api/v2/clients", "?kind=login"),
+        ("/api/v2/ports", "?q=x"),
+    ] {
+        let r = route(&reg(), &cfg(), "GET", path, ignored, "")
+            .await
+            .expect("v2 路径");
+        assert_eq!(
+            r.status, 400,
+            "{path}{ignored} 用了被忽略的键，必须仍需显式确认"
+        );
+    }
+    // 真正生效的过滤键仍放行
+    for (path, ok) in [
+        ("/api/v2/audit", "?kind=login"),
+        ("/api/v2/visitors", "?q=web"),
+        ("/api/v2/clients", "?user=alice"),
+        ("/api/v2/ports", "?user=alice"),
+    ] {
+        let r = route(&reg(), &cfg(), "GET", path, ok, "")
+            .await
+            .expect("v2 路径");
+        assert_eq!(r.status, 200, "{path}{ok} 是生效过滤键，应放行");
+    }
 }
 
 #[test]

@@ -324,9 +324,10 @@ async fn nlink_quic_多路复用_同一条连接跑多条流() {
     start_server_on(cfg, port).await;
 
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let (endpoint, connection) = quic::connect_with_alpn(&addr, None, nfrp_common::nlink::ALPN)
-        .await
-        .expect("NLink QUIC 应当能连上");
+    let (endpoint, connection) =
+        quic::connect_with_alpn(&addr, None, nfrp_common::nlink::ALPN, false)
+            .await
+            .expect("NLink QUIC 应当能连上");
 
     // 一条 QUIC 连接上并发开 3 条双向流，每条流跑一次完整控制握手。
     let mut run_ids = Vec::new();
@@ -387,7 +388,7 @@ async fn nlink_quic_连接迁移后数据不断() {
         }
     });
 
-    let (client_ep, connection) = quic::connect(&saddr, None).await.expect("连接");
+    let (client_ep, connection) = quic::connect(&saddr, None, false).await.expect("连接");
     let (mut send, mut recv) = connection.open_bi().await.expect("开流");
     send.write_all(b"before").await.expect("写迁移前数据");
     let mut buf = [0u8; 32];

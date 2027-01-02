@@ -36,6 +36,14 @@ pub async fn bind(addr: SocketAddr) -> Result<TcpListener> {
         .with_context(|| format!("监听 {addr} 失败"))
 }
 
+/// 访客侧首包读取超时（审计 H11：slowloris 挂死）。
+///
+/// 访客连上 vhost 端口后只发 1 字节就静默，HTTP/CONNECT 头读取、
+/// HTTPS ClientHello 嗅探、tcpmux 首行读取此前都裸 await，task 与 fd 永久驻留。
+/// 12 秒足够正常客户端发完首包（官方 `vhostHTTPTimeout` 默认 60s 是上游响应超时，
+/// 这里管的是访客首包，取更紧的值）。
+const VISITOR_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(12);
+
 /// 三种虚拟主机共用的运行期选项。
 ///
 /// 早先 `run_vhost` 只有一个 `tcpmux_passthrough: bool`，再加参数就要破 7 个了；
@@ -109,11 +117,31 @@ pub async fn run_vhost(
                     debug!(%peer, kind = kind.label(), "数据面 IP 访问控制拒绝：{reason}");
                     continue;
                 }
+                // `max_total_conns` 闸门：vhost 数据面此前完全绕过它，
+                // 未认证访客可无上限建连，每连接一个常驻 task + fd（审计 H10）。
+                let Some(permit) = registry.try_acquire_global_conn() else {
+                    debug!(%peer, kind = kind.label(), "全局连接数已满，拒绝 vhost 连接");
+                    continue;
+                };
                 let table = table.clone();
                 let registry = registry.clone();
                 let opts = opts.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_conn(stream, peer, table, port, opts, registry).await {
+                    // permit 随 task 生命周期持有，连接结束自动归还。
+                    let _permit = permit;
+                    let result = match tokio::time::timeout(
+                        VISITOR_FIRST_BYTE_TIMEOUT,
+                        handle_conn(stream, peer, table, port, opts, registry.clone()),
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => {
+                            debug!(%peer, kind = kind.label(), "vhost 访客首包超时，关闭连接");
+                            return;
+                        }
+                    };
+                    if let Err(e) = result {
                         debug!(%peer, kind = kind.label(), "vhost 连接结束：{e:#}");
                     }
                 });
@@ -354,6 +382,96 @@ mod tests {
         assert!(
             sec_allow.check_ip("192.168.1.1".parse().unwrap()).is_err(),
             "白名单外的来源必须拒绝"
+        );
+    }
+
+    /// 审计 H10/H11 回归：vhost 数据面必须受 `max_total_conns` 约束，
+    /// 配额耗尽时立即关闭新连接，并在连接结束后归还。
+    #[tokio::test]
+    async fn vhost_数据面受全局连接数限制并在结束后归还() {
+        use crate::registry::ServerLimits;
+
+        let registry = Arc::new(Registry::new(ServerLimits {
+            max_total_conns: 1,
+            ..Default::default()
+        }));
+        let held = registry.try_acquire_global_conn().expect("第一个名额");
+        assert!(
+            registry.try_acquire_global_conn().is_none(),
+            "全局名额已满时必须拒绝"
+        );
+
+        let table = Arc::new(table_with(vec![route(
+            "r",
+            "x.com",
+            &["/"],
+            VhostKind::Http,
+        )]));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let r2 = registry.clone();
+        let t2 = table.clone();
+        tokio::spawn(async move {
+            run_vhost(
+                listener,
+                t2,
+                addr.port(),
+                VhostOpts::new(VhostKind::Http, false),
+                r2,
+            )
+            .await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut buf = [0u8; 8];
+        let closed = tokio::time::timeout(Duration::from_millis(500), c.read(&mut buf)).await;
+        assert!(
+            matches!(closed, Ok(Ok(0)) | Ok(Err(_))),
+            "全局名额耗尽时 vhost 必须立即关闭访客连接（H10），实际 {closed:?}"
+        );
+
+        drop(held);
+        assert!(registry.try_acquire_global_conn().is_some());
+    }
+
+    /// 审计 H11 回归：访客只发 1 字节后静默，不得永久挂住 task。
+    #[tokio::test]
+    async fn vhost_访客首包超时不得永久挂住() {
+        let registry = Arc::new(Registry::unlimited());
+        let table = Arc::new(table_with(vec![route(
+            "r",
+            "x.com",
+            &["/"],
+            VhostKind::Http,
+        )]));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let r2 = registry.clone();
+        let t2 = table.clone();
+        tokio::spawn(async move {
+            run_vhost(
+                listener,
+                t2,
+                addr.port(),
+                VhostOpts::new(VhostKind::Http, false),
+                r2,
+            )
+            .await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        c.write_all(b"G").await.unwrap();
+        let mut buf = [0u8; 8];
+        let r = tokio::time::timeout(
+            VISITOR_FIRST_BYTE_TIMEOUT + Duration::from_secs(3),
+            c.read(&mut buf),
+        )
+        .await;
+        assert!(
+            matches!(r, Ok(Ok(0)) | Ok(Err(_))),
+            "首包超时后连接必须被关闭（H11），实际 {r:?}"
         );
     }
 }

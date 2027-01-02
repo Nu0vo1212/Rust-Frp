@@ -9,7 +9,7 @@ use super::*;
 /// 语义与官方 `pkg/plugin/server/http.go` 对齐：每个受支持的 op 都会向
 /// `addr + path?version=0.1.0&op=...` 发一个 JSON POST，插件可以拒绝
 /// （`reject`）或改写（`unchange = false`）请求内容。
-#[derive(Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct HttpPluginConfig {
     /// 插件名，只用于日志与排障。
     #[serde(default)]
@@ -25,10 +25,34 @@ pub struct HttpPluginConfig {
     pub ops: Vec<String>,
     /// 是否校验插件 HTTPS 证书。
     ///
-    /// 官方字段是 `tlsVerify`，**默认 false = 跳过校验**（历史行为）。
-    /// 生产环境应显式设为 true；这里保留官方默认以免破坏现有插件部署。
-    #[serde(default, rename = "tlsVerify", alias = "tls_verify")]
+    /// 审计 44：官方字段是 `tlsVerify`，官方默认 false = 跳过校验。
+    /// 这里把默认改成 **true**（校验）—— 默认跳过校验会让配了 https 插件的
+    /// 部署对中间人完全敞开（插件请求里带着登录 / 代理信息）。
+    /// 需要旧行为的部署显式写 `tlsVerify = false`。
+    #[serde(
+        default = "default_plugin_tls_verify",
+        rename = "tlsVerify",
+        alias = "tls_verify"
+    )]
     pub tls_verify: bool,
+}
+
+/// `httpPlugins` 未写 `tlsVerify` 时的默认值：校验（见审计 44）。
+fn default_plugin_tls_verify() -> bool {
+    true
+}
+
+impl Default for HttpPluginConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            addr: String::new(),
+            path: String::new(),
+            ops: Vec::new(),
+            // 与 serde 默认保持一致：不写 `tlsVerify` 时校验证书。
+            tls_verify: default_plugin_tls_verify(),
+        }
+    }
 }
 
 impl std::fmt::Debug for HttpPluginConfig {

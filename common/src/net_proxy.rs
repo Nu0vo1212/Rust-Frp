@@ -71,7 +71,10 @@ pub async fn connect(
             if scheme == "https" {
                 let name = rustls::pki_types::ServerName::try_from(phost.clone())
                     .map_err(|e| anyhow!("无效的代理主机名 {phost}：{e:?}"))?;
-                let cfg = crate::frp::tls::client_config()
+                // 模块头明确承诺「https 代理校验证书」；`client_config()` 是给
+                // frp 线协议兼容用的 SkipVerify 配置，绝不能复用在这里 ——
+                // 否则 CONNECT 目标与 Proxy-Authorization 暴露给中间人（审计 H5）。
+                let cfg = crate::frp::tls::client_config_verifying("", "", "", "")
                     .context("构造 TLS 配置失败（https 代理）")?;
                 stream = Box::pin(
                     tokio_rustls::TlsConnector::from(cfg)
@@ -83,6 +86,7 @@ pub async fn connect(
             http_connect(stream, &phost, pport, userinfo, host, port).await
         }
         "socks5" | "socks5h" => {
+            validate_connect_host(host)?;
             let stream = TcpStream::connect((phost.as_str(), pport))
                 .await
                 .with_context(|| format!("连接 SOCKS5 代理 {phost}:{pport} 失败"))?;
@@ -126,6 +130,26 @@ fn default_port(scheme: &str) -> u16 {
     }
 }
 
+/// 校验 CONNECT 目标主机名（审计 54）。
+///
+/// `host` 直接拼进 `CONNECT {host}:{port} HTTP/1.1\r\nHost: ...` ——
+/// 含 CR/LF 或空格的主机名可以注入任意头部（甚至提前结束头部、走私请求）。
+/// 这里只接受主机名 / IPv4 / IPv6 字面量会用到的 ASCII 字符集，其余一律拒绝。
+fn validate_connect_host(host: &str) -> Result<()> {
+    if host.is_empty() {
+        bail!("CONNECT 目标主机名为空");
+    }
+    if host.len() > 255 {
+        bail!("CONNECT 目标主机名过长（{} 字节）", host.len());
+    }
+    for c in host.chars() {
+        if !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']')) {
+            bail!("CONNECT 目标主机名含非法字符 {c:?}：{host:?}");
+        }
+    }
+    Ok(())
+}
+
 /// 在已连上代理的流上发 `CONNECT`，把隧道交给调用方。
 async fn http_connect(
     mut stream: BoxStream,
@@ -135,7 +159,13 @@ async fn http_connect(
     host: &str,
     port: u16,
 ) -> Result<BoxStream> {
-    let target = format!("{host}:{port}");
+    validate_connect_host(host)?;
+    // IPv6 字面量在请求行里必须带方括号（`[::1]:7000`）
+    let target = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
     let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if let Some(u) = userinfo {
         // Basic 认证：base64(user:pass)。这里只编码、不校验 —— 校验是代理的事。
@@ -335,6 +365,24 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 审计 54：目标主机名里的 CR/LF/空格会注入 CONNECT 请求头。
+    #[test]
+    fn connect_目标主机名不得注入头部() {
+        for bad in [
+            "evil.com\r\nX: 1",
+            "a b",
+            "a\nb",
+            "",
+            "host\x00",
+            "a\r\n\r\nGET / HTTP/1.1",
+        ] {
+            assert!(validate_connect_host(bad).is_err(), "{bad:?} 必须被拒");
+        }
+        for good in ["example.com", "127.0.0.1", "::1", "[::1]", "a-b_c.example"] {
+            assert!(validate_connect_host(good).is_ok(), "{good} 应放行");
+        }
+    }
 
     #[test]
     fn 拆_host_port_各种写法() {

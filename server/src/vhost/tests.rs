@@ -72,6 +72,8 @@ fn acl_必须铺满全部数据面入口() {
         "udp_proxy.rs",      // ★ E9-0：UDP 代理端口
         "p2p.rs",            // ★ E9-1：xtcp 牵线 UDP
         "dashboard.rs",      // ★ E9-2：管理面板
+        "ssh_gateway.rs",    // ★ 审计 53：SSH 网关监听
+        "serve/startup.rs",  // ★ 审计 53：QUIC / KCP accept
     ];
 
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");

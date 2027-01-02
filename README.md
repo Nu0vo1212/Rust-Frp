@@ -53,6 +53,10 @@ bilaterally, and fully reversible — zero impact on official frp. See
 > **Quality and releases**: [QUALITY.md](QUALITY.md) — test distribution,
 > CI matrix, what dependency security actually covers, release gates, and the
 > manual checklist.
+>
+> **Security policy and threat model**: [SECURITY.md](SECURITY.md) — how to
+> report vulnerabilities privately, supported versions, and the compatibility
+> boundaries you must know before deploying on an untrusted network.
 
 ## Installation
 

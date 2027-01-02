@@ -449,7 +449,7 @@ async fn login_quic(
     user: &str,
 ) -> (quinn::Endpoint, quinn::Connection, FrpConn, String) {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let (endpoint, conn) = nfrp_common::frp::quic::connect(&addr, None)
+    let (endpoint, conn) = nfrp_common::frp::quic::connect(&addr, None, false)
         .await
         .expect("QUIC 连接");
     let (send, recv) = conn.open_bi().await.expect("开控制流");

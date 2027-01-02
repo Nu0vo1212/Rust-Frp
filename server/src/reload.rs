@@ -61,7 +61,10 @@ pub fn apply_dynamic(
             None => out.fields.push("log_level"),
         }
     }
-    if old.dashboard_user != new.dashboard_user || old.dashboard_pwd != new.dashboard_pwd {
+    if old.dashboard_user != new.dashboard_user
+        || old.dashboard_pwd != new.dashboard_pwd
+        || old.web_server != new.web_server
+    {
         // 安全闸门：**绝不能**在热重载里把鉴权改成"无"，
         // 只要面板监听在非回环地址上。
         //
@@ -100,10 +103,17 @@ pub fn apply_dynamic(
         //
         // 现在改用**唯一判据** `has_dashboard_creds()`（见下），
         //   四处共用同一份语义，杜绝"同一判定各写一遍"。
-        let clears_creds = !has_dashboard_creds(&new.dashboard_user, &new.dashboard_pwd);
+        // 口径必须与 `dashboard_exposed_after_reload` 完全一致：
+        // 通过 `live_view` 取"本次热重载后真正生效"的有效凭据 ——
+        // 顶层 dashboard_user/pwd 可热改取 new，[webServer] 不可热改取 live。
+        // 若直接读 `new.effective_dashboard_creds()`，改 [webServer] 会与闸门
+        // 结论相反：闸门以为凭据还在、这里却把 auth 置 None（审计 H7）。
+        let effective_new = live_view(old, new);
+        let new_creds = effective_new.effective_dashboard_creds();
+        let clears_creds = !has_dashboard_creds(&new_creds.0, &new_creds.1);
         if clears_creds && dashboard_exposed_after_reload(old, new) {
             warn!(
-                "热重载被拒：{} 不允许在运行期把 dashboard_user 清空。已保持原有面板鉴权不变。\
+                "热重载被拒：{} 不允许在运行期把面板鉴权清空。已保持原有面板鉴权不变。\
                  确实要关掉鉴权请改 bind_addr 或重启服务端。",
                 reject_reason(old)
             );
@@ -111,7 +121,7 @@ pub fn apply_dynamic(
             *g = if clears_creds {
                 None
             } else {
-                Some((new.dashboard_user.clone(), new.dashboard_pwd.clone()))
+                Some(new_creds.clone())
             };
             if clears_creds {
                 // 走到这里说明面板只监听回环（或压根没开），关闭鉴权是安全的，
@@ -122,7 +132,7 @@ pub fn apply_dynamic(
                     old.bind_addr
                 );
             } else {
-                info!("面板鉴权已热更新（用户：{}）", new.dashboard_user);
+                info!("面板鉴权已热更新（用户：{}）", new_creds.0);
             }
         }
     }
@@ -178,6 +188,11 @@ pub fn apply_dynamic(
     changed("subdomain_host", old.subdomain_host != new.subdomain_host);
     changed("p2p_port", old.p2p_port != new.p2p_port);
     changed("dashboard_port", old.dashboard_port != new.dashboard_port);
+    changed(
+        "allow_insecure_dashboard",
+        old.allow_insecure_dashboard != new.allow_insecure_dashboard,
+    );
+    changed("web_server", old.web_server != new.web_server);
     changed(
         "max_total_conns",
         old.max_total_conns != new.max_total_conns,
@@ -271,9 +286,14 @@ pub use nfrp_common::config::has_dashboard_creds;
 /// 四个条件全部要正确取到"运行期真实值"才算对 —— H2就是
 ///   其中第三个条件取错了来源。
 pub fn dashboard_is_exposed(cfg: &ServerConfig) -> bool {
-    cfg.dashboard_port.is_some()
-        // 同时看用户名与密码，不再只看用户名。
-        && !has_dashboard_creds(&cfg.dashboard_user, &cfg.dashboard_pwd)
+    // 必须与运行期 startup.rs 的口径完全一致：面板端口与凭据都走
+    // effective_*()（顶层字段为空时回退到官方 [webServer]）。
+    // 只判顶层字段会让 [webServer] 启动的面板在热重载时成为盲区（审计 H7）。
+    cfg.effective_dashboard_port().is_some()
+        && {
+            let (u, p) = cfg.effective_dashboard_creds();
+            !has_dashboard_creds(&u, &p)
+        }
         && !nfrp_common::util::is_loopback_addr(&cfg.bind_addr)
         && !cfg.allow_insecure_dashboard
 }
@@ -350,8 +370,13 @@ fn live_view(live: &ServerConfig, new: &ServerConfig) -> ServerConfig {
     // —— 以下是"需重启才生效"的字段：运行期改它们不生效，判据必须用 live ——
     effective.bind_addr = live.bind_addr.clone();
     effective.dashboard_port = live.dashboard_port;
+    // [webServer] 的端口与凭据同样在启动期固化，热重载不会重新 bind 面板，
+    // 也不能改变 `DashboardAuth` 的回退来源；判据必须取 live（审计 H7/H8）。
+    effective.web_server = live.web_server.clone();
     // 它只在启动期被读，属"需重启"，取 new 会被绕过。
     effective.allow_insecure_dashboard = live.allow_insecure_dashboard;
+    // 凭据是**可热改**字段，判据必须看到 new 的值；不可在这里冻结，
+    // 否则清空凭据根本不会被判为暴露（H8 靠 watch() 不吸收不可热改字段阻断）。
     effective
 }
 
@@ -422,8 +447,20 @@ pub async fn watch(
         }
         // 关键：更新基线快照。不更新的话下一次 diff 仍拿启动时那份比，
         // 会让"改回去"这类操作被误判为"没变化"而静默丢失（不可逆 bug）。
-        // 安全闸门不通过的情形已经在上面 `continue` 掉了，走不到这里。
-        current = Arc::new(new);
+        // ★ 但"需重启"的字段绝不能吸收进基线 —— 进程里实际生效的还是旧值，
+        //   否则 `dashboard_exposed_after_reload` 的 live 会失真，形成两步绕过（H8）。
+        //   把 new 中可热改的字段覆盖到一份 live 克隆上。
+        let mut baseline = (*current).clone();
+        baseline.log_level = new.log_level.clone();
+        // `apply_dynamic` 在闸门放行后可能已把 new 的凭据写入 DashboardAuth；
+        // 若 [webServer] 提供回退凭据，同样要让基线反映“运行期真实鉴权”。
+        if let Ok(g) = auth.read() {
+            if let Some((u, p)) = g.as_ref() {
+                baseline.dashboard_user = u.clone();
+                baseline.dashboard_pwd = p.clone();
+            }
+        }
+        current = Arc::new(baseline);
     }
 }
 
@@ -918,6 +955,94 @@ mod tests {
             dashboard_exposed_after_reload(&live, &no_creds),
             "清空凭据（可热改）必须被判为暴露"
         );
+    }
+
+    /// H7 回归：面板端口/凭据由官方 `[webServer]` 提供时，热重载不得清空鉴权。
+    /// 修复前 `dashboard_is_exposed` 只看顶层字段 ⇒ 面板在 0.0.0.0:7500 上
+    /// 变成匿名可写（审计 H7）。
+    #[test]
+    fn webserver_段落启动的面板不得靠热重载清空鉴权() {
+        let mut live = cfg();
+        live.bind_addr = "0.0.0.0".into();
+        live.web_server.port = 7500;
+        live.web_server.user = "admin".into();
+        live.web_server.password = "s3cret".into();
+        assert!(!dashboard_is_exposed(&live), "基线：有 [webServer] 凭据");
+
+        let auth: DashboardAuth = Arc::new(std::sync::RwLock::new(Some((
+            "admin".to_string(),
+            "s3cret".to_string(),
+        ))));
+        let mut evil = live.clone();
+        evil.web_server.password.clear(); // 只清密码，顶层仍为空
+        apply_dynamic(&live, &evil, None, &auth);
+        assert_eq!(
+            auth.read().unwrap().clone(),
+            Some(("admin".to_string(), "s3cret".to_string())),
+            "[webServer] 面板同样受热重载闸门保护（H7）"
+        );
+
+        // 反向：回环地址上允许清空（[webServer] 不可热改，live_view 仍取 live，
+        // 所以 auth 保持有效凭据；真要关掉鉴权须重启，见 H8）。
+        let mut local = live.clone();
+        local.bind_addr = "127.0.0.1".into();
+        let mut local_evil = evil.clone();
+        local_evil.web_server.user.clear();
+        local_evil.web_server.password.clear();
+        let auth2: DashboardAuth = Arc::new(std::sync::RwLock::new(Some((
+            "admin".to_string(),
+            "s3cret".to_string(),
+        ))));
+        apply_dynamic(&local, &local_evil, None, &auth2);
+        assert_eq!(
+            auth2.read().unwrap().clone(),
+            Some(("admin".to_string(), "s3cret".to_string())),
+            "[webServer] 凭据不可热改，回环上清空文件里的值也不该把运行期鉴权清掉"
+        );
+    }
+
+    /// H8 回归：两步绕过 —— 第一步把 allow_insecure_dashboard / [webServer]
+    /// 改成"看起来安全"的值并让 watch 吸收进基线，第二步清空凭据。
+    /// 现在 watch() 不吸收不可热改字段，且这些字段列入 needs-restart 告警。
+    #[test]
+    fn 不可热改字段不得被吸收进热重载基线() {
+        let live = safe_exposed_cfg();
+        let mut evil = live.clone();
+        evil.allow_insecure_dashboard = true;
+        evil.web_server.port = 7500;
+        evil.web_server.user = "fake".into();
+        evil.web_server.password = "fake".into();
+        let pending = apply_dynamic(&live, &evil, None, &auth_dummy());
+        assert!(
+            pending.fields.contains(&"allow_insecure_dashboard"),
+            "逃生开关不可热改，必须列入需重启清单"
+        );
+        assert!(
+            pending.fields.contains(&"web_server"),
+            "[webServer] 不可热改，必须列入需重启清单"
+        );
+
+        // 模拟 watch() 的基线更新：只覆盖可热改字段，不可热改字段留在 live
+        let mut baseline = live.clone();
+        baseline.log_level = evil.log_level.clone();
+        assert!(!baseline.allow_insecure_dashboard);
+        assert_eq!(baseline.web_server.port, 0);
+
+        // 第二步：清空凭据必须仍被闸门拦住
+        let mut clear = baseline.clone();
+        clear.dashboard_user.clear();
+        clear.dashboard_pwd.clear();
+        assert!(
+            dashboard_exposed_after_reload(&baseline, &clear),
+            "两步组合不得绕过闸门（H8）"
+        );
+    }
+
+    fn auth_dummy() -> DashboardAuth {
+        Arc::new(std::sync::RwLock::new(Some((
+            "admin".to_string(),
+            "s3cret".to_string(),
+        ))))
     }
 
     #[test]

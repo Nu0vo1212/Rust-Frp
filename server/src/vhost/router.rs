@@ -155,15 +155,24 @@ impl VhostTable {
             // 同一个客户端 + 同一个名字，才算"同一条代理的重复注册"。
             let same_proxy =
                 same_owner(existing, &route) && existing.proxy_name == route.proxy_name;
-            // 只有**完全相同**的路径才算冲突。
+            // 路径冲突 = 完全相同 **或** 前缀重叠（含嵌套）。
             //
-            // 早先这里把"前缀互相包含"也算冲突（`/api` 与 `/api/admin` 不能共存），
-            // 但路由本来就是按**最长前缀**匹配的，嵌套路径之间并没有歧义，
-            // 官方 frp 也是按精确路径去重、允许嵌套的。
-            let duplicate = existing
-                .locations
-                .iter()
-                .any(|a| route.locations.iter().any(|b| a == b));
+            // 审计 H2：原先 `duplicate` 只认字节相同的 location，于是跨租户
+            // 注册同一域名下的 `/login` 可以寄生在受害者的 `/` 路由上 ——
+            // `lookup` 按最长前缀匹配，受害者的 `/login*` 请求（含 Cookie /
+            // Authorization）全被劫持到攻击者内网服务。
+            // 同租户的嵌套路由仍允许（自己的二级路由，最长前缀裁决无歧义）；
+            // 跨租户一律禁止任何重叠前缀，服务端无法分辨“合法共享”与“凭据收割”。
+            let cross_owner = !same_owner(existing, &route);
+            let duplicate = existing.locations.iter().any(|a| {
+                route.locations.iter().any(|b| {
+                    a == b
+                        || (cross_owner
+                            && !a.is_empty()
+                            && !b.is_empty()
+                            && (a.starts_with(b) || b.starts_with(a)))
+                })
+            });
             // `route_by_http_user` 的**合法用途**：**同一个租户**自己在
             //   同一「域名 + 路径」上开多条路由，靠访问者用户名区分
             //   （官方 tcpmux 的 "Route by HTTP user" 就是这个拓扑）。
@@ -209,7 +218,6 @@ impl VhostTable {
             //   理由：服务端无法分辨"合法的跨租户多作用域"与"寄生劫持"，
             //   而后者能直接收割凭据 —— 收紧比放开安全。
             let same_scope = existing.route_by_http_user == route.route_by_http_user;
-            let cross_owner = !same_owner(existing, &route);
             if !same_proxy && duplicate && (cross_owner || same_scope) {
                 // **文案不再回显占用者的代理名**。
                 //
@@ -513,11 +521,13 @@ pub(crate) mod tests {
 
     #[test]
     fn longest_location_prefix_wins() {
-        // 注册顺序故意打乱：排序必须发生在查表侧或者通过 locations 的顺序保证
+        // 注册顺序故意打乱：排序必须发生在查表侧或者通过 locations 的顺序保证。
+        // 三条路由同属一个客户端（同租户嵌套路径允许，见 H2）。
+        let owner = dummy_client("prefix-owner");
         let t = table_with(vec![
-            route("admin", "x.com", &["/api/admin"], VhostKind::Http),
-            route("api", "x.com", &["/api"], VhostKind::Http),
-            route("root", "x.com", &["/"], VhostKind::Http),
+            route_of(&owner, "admin", "x.com", &["/api/admin"]),
+            route_of(&owner, "api", "x.com", &["/api"]),
+            route_of(&owner, "root", "x.com", &["/"]),
         ]);
         let hit = |p: &str| {
             t.lookup("x.com", p, None, VhostKind::Http)
@@ -644,20 +654,21 @@ pub(crate) mod tests {
 
     #[test]
     fn duplicate_location_is_rejected_but_nesting_is_allowed() {
-        let t = table_with(vec![route("a", "x.com", &["/api"], VhostKind::Http)]);
+        // 同租户的嵌套路径：由最长前缀规则裁决，不算冲突（frp 同款行为）。
+        let owner = dummy_client("same-owner");
+        let t = table_with(vec![route_of(&owner, "a", "x.com", &["/api"])]);
         // 完全相同的路径：两个代理没法区分 -> 冲突
         assert!(t
-            .register(route("dup", "x.com", &["/api"], VhostKind::Http))
+            .register(route_of(&owner, "dup", "x.com", &["/api"]))
             .is_err());
-        // 嵌套路径：由最长前缀规则裁决，不算冲突（frp 同款行为）
         assert!(t
-            .register(route("nested", "x.com", &["/api/v1"], VhostKind::Http))
+            .register(route_of(&owner, "nested", "x.com", &["/api/v1"]))
             .is_ok());
         assert!(t
-            .register(route("root", "x.com", &["/"], VhostKind::Http))
+            .register(route_of(&owner, "root", "x.com", &["/"]))
             .is_ok());
         assert!(t
-            .register(route("side", "x.com", &["/admin"], VhostKind::Http))
+            .register(route_of(&owner, "side", "x.com", &["/admin"]))
             .is_ok());
         // 验证嵌套之后路由仍然走得对
         assert_eq!(
@@ -673,6 +684,48 @@ pub(crate) mod tests {
                 .0
                 .proxy_name,
             "a"
+        );
+    }
+
+    /// 审计 H2 回归：跨租户不得用嵌套 / 前缀重叠的 `locations` 寄生在
+    /// 受害者的域名路径树下（`/login` 盖在 `/` 上，窃取 Authorization/Cookie）。
+    #[test]
+    fn 跨租户不得用嵌套路径寄生域名() {
+        let t = VhostTable::default();
+        let victim = dummy_client("victim-h2");
+        let attacker = dummy_client("attacker-h2");
+        t.register(route_of(&victim, "victim-web", "web.test", &["/"]))
+            .expect("受害者注册兜底路由");
+
+        // 子路径更具体，lookup 会按最长前缀选中它 ⇒ 必须拒绝入表
+        let e = t
+            .register(route_of(&attacker, "evil-login", "web.test", &["/login"]))
+            .expect_err("跨租户嵌套路径必须被拒（H2）");
+        assert!(e.to_string().contains("已被占用"));
+        assert!(!e.to_string().contains("victim-web"));
+
+        // 反向：受害者先有 /login，攻击者注册 / 也不得覆盖兄弟路径
+        let t2 = VhostTable::default();
+        t2.register(route_of(&victim, "victim-api", "api.test", &["/api/v1"]))
+            .expect("受害者注册");
+        assert!(
+            t2.register(route_of(&attacker, "evil-root", "api.test", &["/"]))
+                .is_err(),
+            "跨租户更短前缀也不得寄生"
+        );
+        assert!(
+            t2.register(route_of(&attacker, "evil-sibling", "api.test", &["/admin"]))
+                .is_ok(),
+            "完全不重叠的兄弟路径允许共存"
+        );
+
+        assert_eq!(
+            t.lookup("web.test", "/login/submit", None, VhostKind::Http)
+                .unwrap()
+                .0
+                .proxy_name,
+            "victim-web",
+            "攻击路由没入表，请求必须仍归受害者"
         );
     }
 

@@ -601,12 +601,27 @@ pub async fn serve_on_with(
                     let peer = conn.remote_address();
                     // 每条双向流 = 一条独立的 frp 连接（控制 / 工作 / visitor 都走这里）
                     while let Ok((send, recv)) = conn.accept_bi().await {
+                        // 审计 53：ACL 前置（原先只在 `handle_frp_stream` 里查，
+                        // 被拒的源也能让 QUIC 流先 spawn 出来）。
+                        if let Err(reason) = registry.security().check_ip(peer.ip()) {
+                            debug!(%peer, "IP 访问控制拒绝：{reason}");
+                            continue;
+                        }
                         let cfg = cfg.clone();
                         let registry = registry.clone();
                         tokio::spawn(async move {
                             let stream: BoxStream =
                                 Box::pin(frp::quic::QuicStream::new(send, recv));
-                            if let Err(e) = handle_stream(stream, peer, cfg, registry, true).await {
+                            if let Err(e) = handle_stream(
+                                stream,
+                                peer,
+                                cfg,
+                                registry,
+                                true,
+                                PreauthSlot::Deferred,
+                            )
+                            .await
+                            {
                                 debug!(%peer, "QUIC 流结束：{e:#}");
                             }
                         });
@@ -656,13 +671,25 @@ pub async fn serve_on_with(
                 loop {
                     match listener.accept().await {
                         Ok((stream, peer)) => {
+                            // 审计 53：ACL 前置（KCP accept 之后、spawn 之前）
+                            if let Err(reason) = registry2.security().check_ip(peer.ip()) {
+                                debug!(%peer, "IP 访问控制拒绝：{reason}");
+                                continue;
+                            }
                             let cfg = cfg2.clone();
                             let registry = registry2.clone();
                             tokio::spawn(async move {
                                 let stream: BoxStream = Box::pin(stream);
                                 // secure=false：KCP 不自带加密，按 tcp_mux 走 yamux 探测
-                                if let Err(e) =
-                                    handle_stream(stream, peer, cfg, registry, false).await
+                                if let Err(e) = handle_stream(
+                                    stream,
+                                    peer,
+                                    cfg,
+                                    registry,
+                                    false,
+                                    PreauthSlot::Deferred,
+                                )
+                                .await
                                 {
                                     debug!(%peer, "KCP 会话结束：{e:#}");
                                 }
@@ -685,7 +712,17 @@ pub async fn serve_on_with(
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (stream, peer) = accepted.context("accept 失败")?;
+                // 瞬时 accept 错误（EMFILE / ECONNABORTED / 队列溢出）只记日志并继续，
+                // 不能把 `?` 抛出去终止整个主循环 —— 那会连带杀掉所有监听器和已注册代理。
+                // 对照：KCP / dashboard / vnet / vhost 的 accept 循环都是记日志后 continue。
+                let (stream, peer) = match accepted {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn!("主监听 accept 失败，继续服务：{e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        continue;
+                    }
+                };
                 // 主端口 TCP keepalive（官方 `tcpKeepalive`：
                 // 官方在 `bind_port` 主监听器上 `SetKeepAlive`，作用范围一致）。
                 // `0` = 不打开（项目约定）。

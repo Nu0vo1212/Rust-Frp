@@ -43,6 +43,16 @@ const MAX_UDP_SESSIONS: usize = 256;
 /// 一个访客对应的本地会话：往这里塞数据就会发到内网 UDP 服务。
 type SessionTx = mpsc::Sender<Vec<u8>>;
 
+/// 会话表条目（审计 43 复核：带最后活动时间）。
+///
+/// UDP 会话没有关闭信号，只能靠空闲超时回收；满了之后先按 `last_active`
+/// 扫一遍把过期条目清掉，再决定要不要拒绝新访客 —— 否则累计 256 个 peer
+/// 之后新 peer 会被永久拒绝。
+struct SessionEntry {
+    tx: SessionTx,
+    last_active: std::time::Instant,
+}
+
 /// 跑一条 UDP 工作连接，直到断开。
 pub async fn run(
     conn: FrpConn,
@@ -56,7 +66,7 @@ pub async fn run(
         .with_context(|| format!("解析内网 UDP 地址 {local_addr} 失败"))?;
     info!(proxy = %proxy_name, %local, "UDP 工作连接已建立");
 
-    let sessions: Arc<Mutex<HashMap<String, SessionTx>>> = Arc::new(Mutex::new(HashMap::new()));
+    let sessions: Arc<Mutex<HashMap<String, SessionEntry>>> = Arc::new(Mutex::new(HashMap::new()));
     // 内网服务的响应 → 工作连接
     let (to_server_tx, mut to_server_rx) = mpsc::channel::<UdpPacket>(1024);
 
@@ -76,7 +86,11 @@ pub async fn run(
                         };
                         // 注意：锁必须在本语句内释放，不能在 match 的临时变量里跨越 await
                         let existing = {
-                            sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&remote.key()).cloned()
+                            sessions
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(&remote.key())
+                                .map(|e| e.tx.clone())
                         };
                         let tx = match existing {
                             Some(tx) => tx,
@@ -88,8 +102,19 @@ pub async fn run(
                                 }
                             },
                         };
+                        // 记一次活动（审计 43 复核：空闲回收按这个时间算）
+                        {
+                            let mut g = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(e) = g.get_mut(&remote.key()) {
+                                e.last_active = std::time::Instant::now();
+                            }
+                        }
                         if tx.send(pkt.payload().to_vec()).await.is_err() {
-                            sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&remote.key());
+                            // 只删自己这条会话（同 key 的新会话可能已经建起来了）
+                            let mut g = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.get(&remote.key()).is_some_and(|e| e.tx.same_channel(&tx)) {
+                                g.remove(&remote.key());
+                            }
                         }
                     }
                     FrpMessage::Ping(_) => {}
@@ -115,16 +140,20 @@ pub async fn run(
 async fn new_session(
     local: &SocketAddr,
     remote: &UdpAddr,
-    sessions: &Arc<Mutex<HashMap<String, SessionTx>>>,
+    sessions: &Arc<Mutex<HashMap<String, SessionEntry>>>,
     to_server: &mpsc::Sender<UdpPacket>,
     // 单报文缓冲上限（官方 frpc 的 `udpPacketSize`）
     packet_size: usize,
 ) -> Result<SessionTx> {
     // 审计 43：会话数上限 —— key 由对端提供的 remote_addr 决定，
     // 每个会话一个 socket + 两个 task，原先没有任何上限。
+    //
+    // 复核：UDP 会话没有关闭信号，满了之后必须**先回收空闲超时的旧会话**
+    // 再决定是否拒绝，否则累计 256 个 peer 之后新 peer 会被永久拒绝。
     {
-        let n = sessions.lock().unwrap_or_else(|e| e.into_inner()).len();
-        if n >= MAX_UDP_SESSIONS {
+        let mut g = sessions.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|_, e| e.last_active.elapsed() < SESSION_IDLE);
+        if g.len() >= MAX_UDP_SESSIONS {
             anyhow::bail!("UDP 会话数已达上限 {MAX_UDP_SESSIONS}");
         }
     }
@@ -164,6 +193,9 @@ async fn new_session(
         let remote2 = remote.clone();
         let sessions = sessions.clone();
         let to_server = to_server.clone();
+        // 收尾时只删自己这条会话（审计 43 复核：旧会话的收尾任务不能把
+        // 同名的新会话删掉 —— 表满回收后同 key 可能已经重建）
+        let mine = tx.clone();
         tokio::spawn(async move {
             let mut buf = vec![0u8; packet_size];
             loop {
@@ -172,6 +204,13 @@ async fn new_session(
                         let Some(dst) = remote2.to_socket() else {
                             return;
                         };
+                        // 内网响应也是会话活动（审计 43 复核）
+                        {
+                            let mut g = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(e) = g.get_mut(&key) {
+                                e.last_active = std::time::Instant::now();
+                            }
+                        }
                         if to_server
                             .send(UdpPacket::new(&buf[..n], &dst))
                             .await
@@ -190,17 +229,20 @@ async fn new_session(
                     }
                 }
             }
-            sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
+            let mut g = sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if g.get(&key).is_some_and(|e| e.tx.same_channel(&mine)) {
+                g.remove(&key);
+            }
         });
     }
 
-    sessions
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(remote.key(), tx.clone());
+    sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        remote.key(),
+        SessionEntry {
+            tx: tx.clone(),
+            last_active: std::time::Instant::now(),
+        },
+    );
     Ok(tx)
 }
 
@@ -212,16 +254,20 @@ mod tests {
     #[tokio::test]
     async fn udp_会话数达到上限必须拒绝() {
         let local: SocketAddr = "127.0.0.1:9".parse().unwrap();
-        let sessions: Arc<Mutex<HashMap<String, SessionTx>>> = Arc::new(Mutex::new(HashMap::new()));
+        let sessions: Arc<Mutex<HashMap<String, SessionEntry>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let (to_server, _rx) = mpsc::channel::<UdpPacket>(4);
 
-        // 填满会话表（key 是对端可任意伪造的 remote_addr）
+        // 填满会话表（key 是对端可任意伪造的 remote_addr），条目都是"刚活动过"
         for i in 0..MAX_UDP_SESSIONS {
             let (s, _r) = mpsc::channel::<Vec<u8>>(1);
-            sessions
-                .lock()
-                .unwrap()
-                .insert(format!("10.0.0.1:{}", i + 1), s);
+            sessions.lock().unwrap().insert(
+                format!("10.0.0.1:{}", i + 1),
+                SessionEntry {
+                    tx: s,
+                    last_active: std::time::Instant::now(),
+                },
+            );
         }
 
         let remote = UdpAddr {
@@ -235,5 +281,38 @@ mod tests {
             format!("{:#}", r.err().unwrap()).contains("上限"),
             "错误信息要能说清是会话数上限"
         );
+    }
+
+    /// 审计 43 复核：UDP 会话没有关闭信号 —— 表满之后**旧会话空闲过期**
+    /// 必须能被回收，新访客要能重新被接纳（否则累计 256 个 peer 之后永久拒绝）。
+    #[tokio::test]
+    async fn udp_会话过期后可以重新接纳新访客() {
+        let local: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let sessions: Arc<Mutex<HashMap<String, SessionEntry>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let (to_server, _rx) = mpsc::channel::<UdpPacket>(4);
+
+        let stale = std::time::Instant::now() - SESSION_IDLE - Duration::from_secs(1);
+        for i in 0..MAX_UDP_SESSIONS {
+            let (s, _r) = mpsc::channel::<Vec<u8>>(1);
+            sessions.lock().unwrap().insert(
+                format!("10.0.0.1:{}", i + 1),
+                SessionEntry {
+                    tx: s,
+                    last_active: stale,
+                },
+            );
+        }
+
+        let remote = UdpAddr {
+            ip: "10.0.0.1".into(),
+            port: 9999,
+            zone: String::new(),
+        };
+        let r = new_session(&local, &remote, &sessions, &to_server, 1500).await;
+        assert!(r.is_ok(), "过期会话被回收后必须能重新接纳：{:?}", r.err());
+        let g = sessions.lock().unwrap();
+        assert_eq!(g.len(), 1, "过期条目应被清掉，只剩新会话");
+        assert!(g.contains_key(&remote.key()));
     }
 }

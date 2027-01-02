@@ -568,3 +568,113 @@ async fn 非法_kcp_头不得建立会话() {
     let g = listener.sessions.lock().unwrap_or_else(|e| e.into_inner());
     assert!(g.is_empty(), "会话表应保持为空");
 }
+
+// ------------------------------------------------------------------
+// 审计 27：KCP 三条队列有界 + 原子入队 + 双端反压
+// ------------------------------------------------------------------
+
+/// 审计 27：应用 → KCP 的队列满时 `poll_write` 必须整条 Pending
+/// （不能写一半后重试从头写）；消费恢复后字节流完整、顺序不乱。
+#[tokio::test]
+async fn 写队列满再恢复后字节流完整() {
+    use tokio::io::AsyncWriteExt;
+
+    let (net_tx, mut net_rx) = mpsc::channel::<Bytes>(2);
+    let (_app_tx, app_rx) = mpsc::channel::<Bytes>(APP_QUEUE_CAP);
+    let mut stream = KcpStream {
+        rx: app_rx,
+        pending: Bytes::new(),
+        tx: tokio_util::sync::PollSender::new(net_tx),
+        task: None,
+        reader: None,
+        on_drop: None,
+    };
+
+    // 填满 2 个槽
+    stream.write_all(b"msg-1").await.unwrap();
+    stream.write_all(b"msg-2").await.unwrap();
+
+    // 第三条必须整条挂起（Poll::Pending）
+    let mut writer = tokio::spawn(async move {
+        stream.write_all(b"msg-3-longer").await.unwrap();
+        stream
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut writer)
+            .await
+            .is_err(),
+        "队列满时 poll_write 必须 Pending，不能写一半"
+    );
+
+    // 消费一条 → 第三条立即原子入队
+    assert_eq!(net_rx.recv().await.unwrap(), Bytes::from_static(b"msg-1"));
+    let stream = tokio::time::timeout(Duration::from_secs(1), writer)
+        .await
+        .expect("恢复后第三条写必须完成")
+        .unwrap();
+    drop(stream);
+
+    let mut got = Vec::new();
+    while let Some(b) = net_rx.recv().await {
+        got.push(String::from_utf8(b.to_vec()).unwrap());
+    }
+    assert_eq!(got, vec!["msg-2", "msg-3-longer"], "字节流必须完整无截断");
+}
+
+/// 审计 27：双端压测 —— 读端暂停消费时，写端必须被反压（KCP 的
+/// `rcv_wnd` 回压到对端，而不是靠无界 `snd_queue` / 无限重传续命）；
+/// 恢复消费后 1 MiB 字节流完整、顺序不乱。
+#[tokio::test]
+async fn 双端压测反压生效且字节流完整() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // 128 × 8 KiB 的 net_rx + 双端 KCP 窗口 ≈ 1.5 MiB，
+    // 所以总量要明显大于它才能把反压顶出来
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let srv = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let srv_addr = srv.local_addr().unwrap();
+    let cli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let conv = conv_from_sid("kcp-backpressure");
+
+    let server = tokio::spawn(async move {
+        let mut buf = vec![0u8; READ_BUF];
+        let (n, from) = srv.recv_from(&mut buf).await.unwrap();
+        let mut s = KcpStream::spawn(Arc::new(srv), from, conv, Some(buf[..n].to_vec()));
+        let mut ping = [0u8; 4];
+        s.read_exact(&mut ping).await.unwrap();
+        // 故意停读 800ms，让应用队列和 KCP 接收窗口都打满
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let mut got = vec![0u8; TOTAL];
+        s.read_exact(&mut got).await.unwrap();
+        got
+    });
+
+    let mut c = KcpStream::connect(Arc::new(cli), srv_addr, conv).await;
+    c.write_all(b"ping").await.unwrap();
+    let payload: Vec<u8> = (0..TOTAL).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+
+    let mut writer = tokio::spawn(async move {
+        // 按 8 KiB 分块写（KCP 单条消息最多 255 个分片 ≈ 350 KiB）
+        for chunk in payload.chunks(8 * 1024) {
+            c.write_all(chunk).await.unwrap();
+        }
+        c
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut writer)
+            .await
+            .is_err(),
+        "读端不消费时写端必须被反压（对端窗口应已收缩）"
+    );
+
+    let got = tokio::time::timeout(Duration::from_secs(20), server)
+        .await
+        .expect("恢复消费后服务端应收完")
+        .unwrap();
+    let _c = tokio::time::timeout(Duration::from_secs(20), writer)
+        .await
+        .expect("写端应完成")
+        .unwrap();
+    assert_eq!(got, expected, "反压恢复后字节流必须完整、顺序不乱");
+}

@@ -28,7 +28,7 @@ pub(crate) use bytes::Bytes;
 pub(crate) use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::UdpSocket,
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    sync::mpsc::{self, Receiver, Sender},
     time::interval,
 };
 

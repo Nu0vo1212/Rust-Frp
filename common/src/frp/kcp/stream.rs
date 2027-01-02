@@ -12,7 +12,7 @@ pub(crate) const READ_BUF: usize = 2048;
 /// `Drop` 时会 abort 驱动任务，socket 随之归还。
 pub struct KcpStream {
     /// 驱动 → 应用：已经拼完整的应用数据。
-    pub(crate) rx: UnboundedReceiver<Bytes>,
+    pub(crate) rx: Receiver<Bytes>,
     /// 上一次取出来但**没读完**的剩余部分。
     ///
     /// KCP 一次 `recv` 交出的是一整条应用层消息（可能几 KB），而调用方
@@ -22,7 +22,7 @@ pub struct KcpStream {
     /// 字节流语义必须跟 TcpStream 一致：读多少算多少，剩下的留着下次给。
     pub(crate) pending: Bytes,
     /// 应用 → 驱动：待发送的应用数据。
-    pub(crate) tx: UnboundedSender<Bytes>,
+    pub(crate) tx: tokio_util::sync::PollSender<Bytes>,
     pub(crate) task: Option<tokio::task::JoinHandle<()>>,
     /// 独占 socket 时的收包任务（服务端共享端口时没有它）。
     pub(crate) reader: Option<tokio::task::JoinHandle<()>>,
@@ -72,7 +72,7 @@ impl KcpStream {
         first: Option<Vec<u8>>,
     ) -> Self {
         // 独占 socket：起一个收包任务把数据报喂给驱动
-        let (pkt_tx, pkt_rx) = mpsc::unbounded_channel::<(std::net::SocketAddr, Bytes)>();
+        let (pkt_tx, pkt_rx) = mpsc::channel::<(std::net::SocketAddr, Bytes)>(PKT_QUEUE_CAP);
         let reader = spawn_reader(Arc::clone(&sock), pkt_tx);
         Self::drive(sock, candidates, conv, first, pkt_rx, Some(reader), None)
     }
@@ -87,7 +87,7 @@ impl KcpStream {
         peer: std::net::SocketAddr,
         conv: u32,
         first: Option<Vec<u8>>,
-        pkt_rx: UnboundedReceiver<(std::net::SocketAddr, Bytes)>,
+        pkt_rx: Receiver<(std::net::SocketAddr, Bytes)>,
         on_drop: Box<dyn FnOnce() + Send>,
     ) -> Self {
         Self::drive(sock, &[peer], conv, first, pkt_rx, None, Some(on_drop))
@@ -99,7 +99,7 @@ impl KcpStream {
         candidates: &[std::net::SocketAddr],
         conv: u32,
         first: Option<Vec<u8>>,
-        mut pkt_rx: UnboundedReceiver<(std::net::SocketAddr, Bytes)>,
+        mut pkt_rx: Receiver<(std::net::SocketAddr, Bytes)>,
         reader: Option<tokio::task::JoinHandle<()>>,
         on_drop: Option<Box<dyn FnOnce() + Send>>,
     ) -> Self {
@@ -111,8 +111,9 @@ impl KcpStream {
         let cands: Vec<std::net::SocketAddr> = candidates.to_vec();
         let fallback: std::net::SocketAddr = "127.0.0.1:0".parse().expect("硬编码地址必然合法");
         let mut peer = cands.first().copied().unwrap_or(fallback);
-        let (app_tx, app_rx) = mpsc::unbounded_channel();
-        let (net_tx, mut net_rx) = mpsc::unbounded_channel::<Bytes>();
+        // 审计 27：三条队列全部有界（常量见 constants.rs）
+        let (app_tx, app_rx) = mpsc::channel::<Bytes>(APP_QUEUE_CAP);
+        let (net_tx, mut net_rx) = mpsc::channel::<Bytes>(NET_QUEUE_CAP);
 
         let task = tokio::spawn(async move {
             let mut tick = interval(TICK);
@@ -124,7 +125,10 @@ impl KcpStream {
                 // 先把 KCP 想发的东西全发出去
                 pump(&mut kcp, &sock, &peer).await;
                 tokio::select! {
-                    Some(data) = net_rx.recv() => {
+                    // waitsnd 闸门：有界 net_rx 不会把压力继续倒进 KCP 无界的
+                    // snd_queue（审计 27）
+                    data = net_rx.recv(), if kcp.waitsnd() < KCP_SND_QUEUE_LIMIT => {
+                        let Some(data) = data else { continue };
                         if kcp.send(&data) == 0 { continue; }
                     }
                     pkt = pkt_rx.recv() => {
@@ -146,9 +150,7 @@ impl KcpStream {
                             continue;
                         }
                         if kcp.input(&data).is_err() { continue; }
-                        while let Some(msg) = kcp.recv() {
-                            if app_tx.send(Bytes::from(msg)).is_err() { return; }
-                        }
+                        if !drain_to_app(&mut kcp, &app_tx) { return; }
                     }
                     _ = tick.tick() => {
                         kcp.update(ms_since(&start));
@@ -168,10 +170,8 @@ impl KcpStream {
                 // 应用数据 / ACK 都要尽快落地，不等下一个 tick
                 kcp.update(ms_since(&start));
                 pump(&mut kcp, &sock, &peer).await;
-                while let Some(msg) = kcp.recv() {
-                    if app_tx.send(Bytes::from(msg)).is_err() {
-                        return;
-                    }
+                if !drain_to_app(&mut kcp, &app_tx) {
+                    return;
                 }
             }
         });
@@ -179,7 +179,7 @@ impl KcpStream {
         Self {
             rx: app_rx,
             pending: Bytes::new(),
-            tx: net_tx,
+            tx: tokio_util::sync::PollSender::new(net_tx),
             task: Some(task),
             reader,
             on_drop,
@@ -190,15 +190,20 @@ impl KcpStream {
 /// 独占 socket 时的收包任务：把收到的每个数据报连同源地址交给驱动。
 pub(crate) fn spawn_reader(
     sock: Arc<UdpSocket>,
-    tx: UnboundedSender<(std::net::SocketAddr, Bytes)>,
+    tx: Sender<(std::net::SocketAddr, Bytes)>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut buf = vec![0u8; READ_BUF];
         loop {
             match sock.recv_from(&mut buf).await {
                 Ok((n, from)) => {
-                    if tx.send((from, Bytes::copy_from_slice(&buf[..n]))).is_err() {
-                        return;
+                    // 审计 27：有界分发队列，满了丢包（UDP 语义），不阻塞收包
+                    match tx.try_send((from, Bytes::copy_from_slice(&buf[..n]))) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            tracing::debug!("KCP 数据报分发队列已满，丢弃");
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
                     }
                 }
                 Err(e) if transient(&e) => continue,
@@ -206,6 +211,21 @@ pub(crate) fn spawn_reader(
             }
         }
     })
+}
+
+/// 把 KCP 已拼好的应用消息搬进应用读队列（审计 27）。
+///
+/// 返回 `false` 表示读端已关闭。队列满时**停止调用 `kcp.recv()`**，
+/// 让 KCP 的 `rcv_queue` 堆积并通过窗口（`rcv_wnd`）反压到对端 ——
+/// 可靠协议上不允许丢已确认的消息。
+fn drain_to_app(kcp: &mut Kcp, app_tx: &Sender<Bytes>) -> bool {
+    while app_tx.capacity() > 0 {
+        let Some(msg) = kcp.recv() else { break };
+        if app_tx.try_send(Bytes::from(msg)).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------

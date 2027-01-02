@@ -7,7 +7,7 @@ use super::*;
 /// 要是让每条会话各自 `recv_from`，属于别人的数据报会被某条会话"抢到又丢掉"，
 /// 症状是客户端随机卡死、极难复现。
 /// 一条会话的收包队列：`KcpListener` 往这里投递属于该会话的数据报。
-pub(crate) type SessionTx = UnboundedSender<(std::net::SocketAddr, Bytes)>;
+pub(crate) type SessionTx = Sender<(std::net::SocketAddr, Bytes)>;
 /// 源地址 → 会话收包队列。
 pub(crate) type SessionTable = Arc<std::sync::Mutex<HashMap<std::net::SocketAddr, SessionTx>>>;
 
@@ -193,10 +193,17 @@ impl KcpListener {
                 g.get(&from).cloned()
             };
             if let Some(tx) = existing {
-                if tx.send((from, Bytes::copy_from_slice(&buf[..n]))).is_err() {
-                    // 驱动已经退出但还没来得及摘掉：顺手清理，下一轮重新认作新会话
-                    let mut g = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                    g.remove(&from);
+                // 审计 27：分发队列有界；满了丢包（UDP 语义），不阻塞其他会话
+                match tx.try_send((from, Bytes::copy_from_slice(&buf[..n]))) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        tracing::debug!(%from, "KCP 会话分发队列已满，丢弃数据报");
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        // 驱动已经退出但还没来得及摘掉：顺手清理，下一轮重新认作新会话
+                        let mut g = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                        g.remove(&from);
+                    }
                 }
                 continue;
             }
@@ -218,7 +225,7 @@ impl KcpListener {
             }
             // conv 由发起方定，从报文头读出来照抄即可
             let conv = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-            let (tx, rx) = mpsc::unbounded_channel();
+            let (tx, rx) = mpsc::channel(PKT_QUEUE_CAP);
             {
                 let mut g = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
                 // **会话表必须封顶**。
@@ -346,15 +353,31 @@ impl AsyncRead for KcpStream {
 impl AsyncWrite for KcpStream {
     fn poll_write(
         self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        match self.tx.send(Bytes::copy_from_slice(buf)) {
-            Ok(()) => std::task::Poll::Ready(Ok(buf.len())),
-            Err(_) => std::task::Poll::Ready(Err(std::io::Error::new(
+        let this = self.get_mut();
+        if buf.is_empty() {
+            return std::task::Poll::Ready(Ok(0));
+        }
+        // 审计 27：应用 → KCP 的队列有界（NET_QUEUE_CAP）。
+        // 先 poll_reserve 再 send_item —— 一次 write 要么整条原子入队，
+        // 要么完全没入队（Pending），绝不会"写了一半重试又从头写"。
+        match this.tx.poll_reserve(cx) {
+            std::task::Poll::Ready(Ok(())) => {
+                match this.tx.send_item(Bytes::copy_from_slice(buf)) {
+                    Ok(()) => std::task::Poll::Ready(Ok(buf.len())),
+                    Err(_) => std::task::Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "KCP 通道已关闭",
+                    ))),
+                }
+            }
+            std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "KCP 通道已关闭",
             ))),
+            std::task::Poll::Pending => std::task::Poll::Pending,
         }
     }
 

@@ -11,7 +11,7 @@
 <!-- /lang-switch -->
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.11-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.12-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-frp%20v1%20%2F%20v2-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License">
@@ -171,9 +171,9 @@ round's original text preserved):
 
 **[SECURITY-ALL-FIXES.md](SECURITY-ALL-FIXES.md)** — rounds 1 through 16, 2026-10-04 to 2026-10-25
 
-The per-round originals (SECURITY-FIXES-ROUND4..16.md) are kept as a chain of
-evidence; the consolidated document records the date and conclusion of each
-round together with reproduction, fix, and regression test.
+The consolidated document records the date and conclusion of each round together
+with reproduction, fix, and regression test; later security audits and the
+current security model live in [SECURITY.md](SECURITY.md) and `docs/fix-log.md`.
 
 ### Operations and scheduling
 
@@ -272,7 +272,7 @@ wire format is then byte-for-byte identical to 0.6.x.
 
 ### Engineering quality
 
-1025 automated tests, including real QUIC stack handshakes, end-to-end
+1077 automated tests, including real QUIC stack handshakes, end-to-end
 integration, and decryption regressions against ciphertext captured from
 official frpc/frps; `cargo audit` reports zero hits; release artifacts ship
 with `SHA256SUMS` and an Ed25519 signature. The repository also carries four
@@ -476,7 +476,7 @@ Other things to note:
 ```bash
 cargo fmt --all -- --check                              # formatting
 cargo clippy --workspace --all-targets -- -D warnings   # static analysis, 0 warnings
-cargo test --workspace                                  # 1025 passed / 0 failed / 13 ignored (Windows) / 10 (Linux)
+cargo test --workspace                                  # 1077 passed / 0 failed / 13 ignored (Windows) / 10 (Linux)
 ```
 
 The ignored count differs by platform: Windows has 13 (3 Wintun device tests

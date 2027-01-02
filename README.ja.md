@@ -11,7 +11,7 @@
 <!-- /lang-switch -->
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.11-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.12-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-frp%20v1%20%2F%20v2-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License">
@@ -162,9 +162,9 @@ nfrp-common = "0.7"
 
 **[SECURITY-ALL-FIXES.md](SECURITY-ALL-FIXES.md)** — 第 1 回から第 16 回、2026-10-04 〜 2026-10-25
 
-各回の元レポート（SECURITY-FIXES-ROUND4..16.md）も証跡として残しています。
 統合文書には各回の日付と結論、および「再現 / 修正方法 / 回帰テスト」を
-記録しています。
+記録しています。後続のセキュリティ監査と現在のセキュリティモデルは
+[SECURITY.md](SECURITY.md)、個別の修正記録は `docs/fix-log.md` を参照してください。
 
 ### 運用とスケジューリング
 
@@ -261,7 +261,7 @@ wire format は 0.6.x とバイト単位で同一になります。
 
 ### エンジニアリング品質
 
-自動テスト 1025 件を通過。実際の QUIC スタックのハンドシェイク、エンドツーエンド
+自動テスト 1077 件を通過。実際の QUIC スタックのハンドシェイク、エンドツーエンド
 統合、公式 frpc/frps から取得した暗号文に対する復号回帰を含みます。
 `cargo audit` の検出はゼロ。リリース成果物には `SHA256SUMS` と Ed25519 署名を
 添付しています。リポジトリには再現可能な `cargo-fuzz` target が 4 つ
@@ -463,7 +463,7 @@ wire magic とバージョン文字列、パッケージ内の `frps` / `frpc` �
 ```bash
 cargo fmt --all -- --check                              # フォーマット
 cargo clippy --workspace --all-targets -- -D warnings   # 静的解析、警告 0
-cargo test --workspace                                  # 1025 通過 / 0 失敗 / 13 ignored（Windows）/ 10（Linux）
+cargo test --workspace                                  # 1077 通過 / 0 失敗 / 13 ignored（Windows）/ 10（Linux）
 ```
 
 ignored の件数はプラットフォームで異なります。Windows は 13 件（管理者権限と

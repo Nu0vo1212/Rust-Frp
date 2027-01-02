@@ -11,7 +11,7 @@
 <!-- /lang-switch -->
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.11-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.12-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-frp%20v1%20%2F%20v2-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License">
@@ -165,9 +165,9 @@ nfrp-common = "0.7"
 
 **[SECURITY-ALL-FIXES.md](SECURITY-ALL-FIXES.md)** — раунды с 1 по 16, 2026-10-04 … 2026-10-25
 
-Отчёты по раундам (SECURITY-FIXES-ROUND4..16.md) сохранены как цепочка
-свидетельств; в сводном документе для каждого раунда указаны дата и вывод,
-а также воспроизведение, исправление и регрессионный тест.
+В сводном документе для каждого раунда указаны дата и вывод, а также
+воспроизведение, исправление и регрессионный тест; последующие аудиты и
+текущая модель безопасности — в [SECURITY.md](SECURITY.md), журнал исправлений — в `docs/fix-log.md`.
 
 ### Эксплуатация и планирование
 
@@ -268,7 +268,7 @@ quic = true
 
 ### Качество инженерии
 
-1025 автоматических тестов, включая рукопожатие на реальном стеке QUIC,
+1077 автоматических тестов, включая рукопожатие на реальном стеке QUIC,
 сквозную интеграцию и регрессии расшифровки на шифртексте, снятом с
 официальных frpc/frps; `cargo audit` не находит ничего; релизные артефакты
 сопровождаются `SHA256SUMS` и подписью Ed25519. В репозитории есть четыре
@@ -478,7 +478,7 @@ NFrp работает на любой стороне официального fr
 ```bash
 cargo fmt --all -- --check                              # форматирование
 cargo clippy --workspace --all-targets -- -D warnings   # статический анализ, 0 предупреждений
-cargo test --workspace                                  # 1025 пройдено / 0 провалено / 13 ignored (Windows) / 10 (Linux)
+cargo test --workspace                                  # 1077 пройдено / 0 провалено / 13 ignored (Windows) / 10 (Linux)
 ```
 
 Число ignored зависит от платформы: в Windows 13 (3 теста Wintun, которым нужны

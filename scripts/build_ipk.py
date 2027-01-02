@@ -125,7 +125,7 @@ def control_files(version: str, arch: str, installed_kb: int) -> bytes:
         "Priority: optional\n"
         f"Architecture: {arch}\n"
         f"Installed-Size: {installed_kb}\n"
-        "Maintainer: NFRp contributors <noreply@github.com>\n"
+        "Maintainer: NFrp contributors <noreply@github.com>\n"
         "License: Apache-2.0\n"
         "Source: https://github.com/Nu0vo1212/Rust-Frp\n"
         "SourceName: nfrp\n"

@@ -11,7 +11,7 @@
 <!-- /lang-switch -->
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.7.11-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.7.12-blue" alt="Version">
   <img src="https://img.shields.io/badge/protocol-frp%20v1%20%2F%20v2-orange" alt="Protocol">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform">
   <img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License">
@@ -146,9 +146,8 @@ nfrp-common = "0.6"
 
 **[SECURITY-ALL-FIXES.md](SECURITY-ALL-FIXES.md)** —— 第一 ~ 第十六轮，2026-10-04 至 2026-10-25
 
-各轮原始报告仍保留（SECURITY-FIXES-ROUND4..16.md），作为证据链引用；
-总文档里每一轮都标了日期与结论，并保留「实测复现 / 修复方式 / 回归测试」。
-。
+总文档里每一轮都标了日期与结论，并保留「实测复现 / 修复方式 / 回归测试」；
+后续安全审计与当前安全模型见 [SECURITY.md](SECURITY.md)，逐条修复记录见 `docs/fix-log.md`。
 
 ### 运维与调度
 
@@ -237,7 +236,7 @@ quic = true
 
 ### 工程质量
 
-1025 个自动化测试，含真实 QUIC 栈握手、端到端集成、官方抓包密文解密回归；
+1077 个自动化测试，含真实 QUIC 栈握手、端到端集成、官方抓包密文解密回归；
 `cargo audit` 0 命中；发布产物附 `SHA256SUMS` + Ed25519 签名。仓库内有 4 个可复现的
 `cargo-fuzz` target（`config_toml`、`http_head`、`frp_v1_frame`、`frp_v2_frame`），
 CI 每轮每个跑 60 秒，失败时上传崩溃产物。
@@ -400,7 +399,7 @@ NFrp 可运行在官方 frp 的任一侧，双向实测通过：
 ```bash
 cargo fmt --all -- --check                              # 格式
 cargo clippy --workspace --all-targets -- -D warnings   # 静态检查，0 告警
-cargo test --workspace                                  # 1025 通过 / 0 失败 / 13 ignored（Windows）/ 10（Linux）
+cargo test --workspace                                  # 1077 通过 / 0 失败 / 13 ignored（Windows）/ 10（Linux）
 ```
 
 ignored 数按平台不同：Windows 13 条（3 条需要管理员权限与 `wintun.dll` 的

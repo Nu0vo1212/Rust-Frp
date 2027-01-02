@@ -1076,10 +1076,11 @@ PAGES_ZH['changes'] = `
 <p>这抓出了一类比"修复无效"更隐蔽的问题：<strong>测试测错了对象</strong>。比如测试丢掉了关键对象的句柄导致永远观察不到目标状态，或退掉修复后因为花括号失配编译失败而被误判成"通过"。</p>
 
 <h2>完整记录</h2>
-<p>仓库根目录有全部原始报告：</p>
+<p>仓库里保留了完整记录：</p>
 <ul>
-<li><code>SECURITY-FIXES.md</code>，第一到三轮汇总</li>
-<li><code>SECURITY-FIXES-ROUND4.md</code> 到 <code>ROUND12.md</code>，各轮独立报告</li>
+<li><code>SECURITY-ALL-FIXES.md</code>，历轮安全修复全文汇总</li>
+<li><code>docs/fix-log.md</code>，逐条修复日志</li>
+<li><code>SECURITY.md</code>，安全模型与漏洞报告渠道</li>
 </ul>
 <p><a href="https://github.com/Nu0vo1212/Rust-Frp" target="_blank" rel="noopener">在 GitHub 上查看</a></p>
 `;

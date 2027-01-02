@@ -62,7 +62,7 @@ fn v1_frame_is_type_byte_plus_i64_length() {
     assert!(buf.is_empty(), "整帧应当被消费干净");
 
     // 未知类型字节必须报错，而不是被当成某个已知消息。
-    // 注意别用 'Z'：那是 NFRp 自己的 ServerCmd 类型字节，**是已知的**。
+    // 注意别用 'Z'：那是 NFrp 自己的 ServerCmd 类型字节，**是已知的**。
     let mut bad = v1::encode_msg(b'X', b"{}");
     assert!(v1::take_msg(&mut bad).is_err(), "未知类型字节必须被拒绝");
 }

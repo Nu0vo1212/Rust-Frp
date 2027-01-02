@@ -1078,10 +1078,11 @@ The fix caps the session table at 1024 entries. What kept this from being high s
 <p>This caught a class of problem more insidious than an ineffective fix: <strong>a test that measures the wrong thing</strong>. For example a test dropping the handle of the very object it needed to observe, or a revert that failed to compile due to a brace mismatch and was misread as a pass.</p>
 
 <h2>Full records</h2>
-<p>The raw reports live in the repository root:</p>
+<p>The full records live in the repository:</p>
 <ul>
-<li><code>SECURITY-FIXES.md</code> for rounds one to three</li>
-<li><code>SECURITY-FIXES-ROUND4.md</code> through <code>ROUND12.md</code> for the rest</li>
+<li><code>SECURITY-ALL-FIXES.md</code> for the consolidated security fix history</li>
+<li><code>docs/fix-log.md</code> for the item-by-item fix log</li>
+<li><code>SECURITY.md</code> for the security model and the reporting channel</li>
 </ul>
 <p><a href="https://github.com/Nu0vo1212/Rust-Frp" target="_blank" rel="noopener">View on GitHub</a></p>
 `;

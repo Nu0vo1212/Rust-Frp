@@ -18,13 +18,13 @@
    重复 / 缺字段 / 不支持的代理类型）；
 3. **日志**：同一套流量下，两边的关键事件序列（监听 / 登录 / 建代理 /
    工作连接）是否都出现且次数一致；
-4. **wire + 数据面**：官方 frps <-> NFRp frpc、NFRp frps <-> 官方 frpc
+4. **wire + 数据面**：官方 frps <-> NFrp frpc、NFrp frps <-> 官方 frpc
    两个方向各跑 tcp + http，校验隧道里收到的字节完全一致
    （含 0x00-0xFF 全字节载荷）。
 
 白名单
 ------
-差异不一定都是缺陷：例如 NFRp 多了 `--check`（官方没有）、
+差异不一定都是缺陷：例如 NFrp 多了 `--check`（官方没有）、
 `--port` 与官方的 `--bind-port` 是同一个短选项 `-p`。
 白名单文件 `scripts/upstream-diff-whitelist.json` 只允许**逐条写明理由**
 的豁免；未登记的差异一律让进程非零退出。白名单不能全部豁免（下面有
@@ -283,12 +283,12 @@ def cli_diff(side: str, nfrp_bin: Path, official_bin: Path, extensions: set[str]
     for long, meta in sorted(n_flags.items()):
         case = f"{side}-flag{long}"
         if long not in o_flags:
-            # NFRp 独有的选项：白名单里逐条列出来的才算"扩展"，否则是新出现的
+            # NFrp 独有的选项：白名单里逐条列出来的才算"扩展"，否则是新出现的
             # 对外接口 —— 那必须显式登记理由（否则用户会以为它是官方选项）。
             if long in extensions:
-                record(kind, case, "known", f"NFRp 扩展（官方无 {long}）")
+                record(kind, case, "known", f"NFrp 扩展（官方无 {long}）")
             else:
-                record(kind, case, "diff", f"NFRp 独有且未登记（官方无 {long}）")
+                record(kind, case, "diff", f"NFrp 独有且未登记（官方无 {long}）")
             continue
         o_meta = o_flags[long]
         problems = []
@@ -303,14 +303,14 @@ def cli_diff(side: str, nfrp_bin: Path, official_bin: Path, extensions: set[str]
         else:
             record(kind, case, "pass")
 
-    # 官方有、NFRp 没有的选项：只统计不逐条失败 —— 这是能力缺口清单，
+    # 官方有、NFrp 没有的选项：只统计不逐条失败 —— 这是能力缺口清单，
     # 全量塞进白名单会把真正的差异淹掉。
     missing = sorted(set(o_flags) - set(n_flags))
     record(
         kind,
         f"{side}-official-only-flags",
         "pass",
-        f"{len(missing)} 个官方选项 NFRp 未实现：" + (", ".join(missing) if missing else "无"),
+        f"{len(missing)} 个官方选项 NFrp 未实现：" + (", ".join(missing) if missing else "无"),
     )
 
 
@@ -394,7 +394,7 @@ def config_diff(bin_dir: Path, official_dir: Path) -> None:
             record(kind, cid, "fail", f"语料表写的是 {expect}，官方实测 {o_verdict}", **extra)
             continue
         if n_verdict != o_verdict:
-            record(kind, cid, "diff", f"官方 {o_verdict} / NFRp {n_verdict}", **extra)
+            record(kind, cid, "diff", f"官方 {o_verdict} / NFrp {n_verdict}", **extra)
             continue
         if o_verdict == "reject":
             o_bucket = error_bucket(extra["official"]["message"])
@@ -402,7 +402,7 @@ def config_diff(bin_dir: Path, official_dir: Path) -> None:
             extra["official"]["bucket"] = o_bucket
             extra["nfrp"]["bucket"] = n_bucket
             if o_bucket != n_bucket:
-                record(kind, cid, "diff", f"报错分类 官方={o_bucket} NFRp={n_bucket}", **extra)
+                record(kind, cid, "diff", f"报错分类 官方={o_bucket} NFrp={n_bucket}", **extra)
                 continue
         record(kind, cid, "pass", **extra)
 
@@ -654,7 +654,7 @@ def log_diff(official_log: str, nfrp_log: str) -> None:
                 kind,
                 name,
                 "diff",
-                f"官方 {o_events[name]} 次 / NFRp {n_events[name]} 次",
+                f"官方 {o_events[name]} 次 / NFrp {n_events[name]} 次",
                 official_log=official_log[-4000:],
                 nfrp_log=nfrp_log[-4000:],
             )
@@ -684,8 +684,8 @@ def apply_whitelist(whitelist: dict) -> None:
 # 入口
 # ---------------------------------------------------------------------------
 def main() -> int:
-    ap = argparse.ArgumentParser(description="官方 frp 与 NFRp 差分台")
-    ap.add_argument("--bin-dir", default="target/release", help="NFRp 二进制的目录")
+    ap = argparse.ArgumentParser(description="官方 frp 与 NFrp 差分台")
+    ap.add_argument("--bin-dir", default="target/release", help="NFrp 二进制的目录")
     ap.add_argument("--official-version", default=pinned_version())
     ap.add_argument("--official-bin-dir", default="", help="已有官方 frps/frpc 的目录（跳过下载）")
     ap.add_argument("--only", default=",".join(KINDS), help="只跑这些类别：cli,config,log,wire")
@@ -740,7 +740,7 @@ def main() -> int:
 
         if "log" in kinds or "wire" in kinds:
             log("[3/4] wire / 数据面（双向互通）")
-            # 官方 frps + NFRp frpc
+            # 官方 frps + NFrp frpc
             ok, detail, o_log = interop_case(
                 "official-server",
                 official_dir / exe("frps"),
@@ -749,7 +749,7 @@ def main() -> int:
             )
             record("wire", "official-frps__nfrp-frpc", "pass" if ok else "fail", detail)
             if "log" in kinds and ok:
-                log("[4/4] 日志事件（官方 frps vs NFRp frps，同一套 NFRp 客户端流量）")
+                log("[4/4] 日志事件（官方 frps vs NFrp frps，同一套 NFrp 客户端流量）")
                 ok2, detail2, n_log = interop_case(
                     "nfrp-server",
                     find_bin(bin_dir, "nfrp-server"),
@@ -759,7 +759,7 @@ def main() -> int:
                 record("wire", "nfrp-frps__nfrp-frpc", "pass" if ok2 else "fail", detail2)
                 if ok2:
                     log_diff("\n".join(o_log), "\n".join(n_log))
-            # NFRp frps + 官方 frpc
+            # NFrp frps + 官方 frpc
             ok3, detail3, _ = interop_case(
                 "nfrp-server-official-client",
                 find_bin(bin_dir, "nfrp-server"),

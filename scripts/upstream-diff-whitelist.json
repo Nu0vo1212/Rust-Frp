@@ -1,5 +1,5 @@
 {
-  "comment": "上游差分台的白名单。每一条都必须写明「为什么不改」，没有理由就让它红着。nfrp_extensions 是 NFRp 主动多出来的选项（官方没有），不算差异但必须登记。",
+  "comment": "上游差分台的白名单。每一条都必须写明「为什么不改」，没有理由就让它红着。nfrp_extensions 是 NFrp 主动多出来的选项（官方没有），不算差异但必须登记。",
   "nfrp_extensions": {
     "server": [
       "--check",
@@ -22,7 +22,7 @@
   },
   "entries": {
     "cli": {
-      "server-flag--version": "官方 -v 打在 --version 上，NFRp 把 -v 留给 --frp-version（面板靠 frpc -v 解析版本），--version 只能用 -V；两者的输出内容相同。",
+      "server-flag--version": "官方 -v 打在 --version 上，NFrp 把 -v 留给 --frp-version（面板靠 frpc -v 解析版本），--version 只能用 -V；两者的输出内容相同。",
       "client-flag--version": "同上：-v 被 --frp-version 占用，--version 用 -V；输出内容相同。"
     },
     "config": {

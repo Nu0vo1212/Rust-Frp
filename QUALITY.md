@@ -2,7 +2,7 @@
 
 > 这份文件收纳 README 里放不下的质量细节。README 只留一句话概述 + 指向这里。
 >
-> 对应版本：**v0.7.11** · 最后核对：2026-12-02
+> 对应版本：**v0.7.12** · 最后核对：2027-01-02
 
 ---
 
@@ -13,32 +13,32 @@
 ```bash
 cargo fmt --all -- --check                 # 格式
 cargo clippy --workspace --all-targets -- -D warnings   # 静态检查，当前 0 告警
-cargo test --workspace                     # 1025 个测试通过
+cargo test --workspace                     # 1077 个测试通过
 ```
 
 三项全绿才算过。CI 上跑的是同一组命令，参数一致，不存在"本地过了 CI 不过"。
 
 ---
 
-## 二、测试分布（v0.7.11 实测）
+## 二、测试分布（v0.7.12 实测）
 
 `cargo test --workspace` 实测输出：
 
 | 目标 | 通过 | 忽略 |
 |---|---|---|
-| `nfrp-client` 单元测试 | 141 |  |
+| `nfrp-client` 单元测试 | 149 |  |
 | `nfrp-client` 开机自启端到端（真进程） | 2 |  |
-| `nfrp-common` 单元测试（lib） | 504 | 3（Wintun 真机） |
+| `nfrp-common` 单元测试（lib） | 529 | 3（Wintun 真机） |
 | `nfrp-common` 集成测试（OIDC） | 9 |  |
 | `nfrp-common` 线协议 golden（字节字面量） | 5 |  |
 | `nfrp-common` 属性测试（proptest） | 6 |  |
-| `nfrp-server` 单元测试（lib） | 297 |  |
+| `nfrp-server` 单元测试（lib） | 316 |  |
 | `nfrp-server` 单元测试（bin） | 17 |  |
 | `nfrp-server` 端到端集成测试 | 26 |  |
 | `nfrp-server` NLink 端到端 | 16 |  |
 | 文档测试（common） | 2 | 5 |
 | 文档测试（server） | 0 | 5 |
-| **合计** | **1025** | **13**（Windows）/ **10**（Linux） |
+| **合计** | **1077** | **13**（Windows）/ **10**（Linux） |
 
 <!-- test-ignored: windows=13 linux=10 -->
 

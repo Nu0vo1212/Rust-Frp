@@ -40,7 +40,7 @@ Please give us a reasonable window to ship a fix before public disclosure.
 
 | Version | Supported |
 |---|---|
-| `0.7.x` (current: `0.7.11`) | Yes — security fixes land on the latest `0.7.x` release |
+| `0.7.x` (current: `0.7.12`) | Yes — security fixes land on the latest `0.7.x` release |
 | `< 0.7.0` | No — upgrade to the latest `0.7.x` |
 
 Security fixes are released as patch versions. Check `CHANGELOG.md` for the fixed version.

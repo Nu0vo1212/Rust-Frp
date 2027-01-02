@@ -44,6 +44,37 @@ pub async fn bind(addr: SocketAddr) -> Result<TcpListener> {
 /// 这里管的是访客首包，取更紧的值）。
 const VISITOR_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// ACL 拒绝审计事件的折叠器（审计 58）。
+///
+/// 每个被 ACL 拒掉的连接都同步落盘一条审计：在 accept 循环里做阻塞文件
+/// I/O，而且未认证对手用一个 TCP 连接就能触发一次写盘（放大刷量）。
+/// 这里按 5 秒窗口最多放行 2 条，其余合并进 `suppressed` 计数写进下一条
+/// 的 detail —— 与连接失败日志（`CONN_END_LOG`）同一套折叠策略。
+///
+/// 审计顺序语义：`AuditLog::record` 内部有互斥锁，事件本身无序号、无全序
+/// 契约（并发下本就交错），所以把记录移出 accept 循环、交给后台任务不改变
+/// 语义；被折叠的条目数仍写进下一条事件的 detail，不静默丢失。
+static ACL_DENY_AUDIT: nfrp_common::util::RateLimited =
+    nfrp_common::util::RateLimited::with_reporting(2, Duration::from_secs(5));
+
+/// 组装一条 ACL 拒绝的审计事件（审计 58）。
+fn acl_denied_event(
+    ip: std::net::IpAddr,
+    port: u16,
+    kind_label: &str,
+    reason: &str,
+    suppressed: u64,
+) -> crate::audit::AuditEvent {
+    let detail = if suppressed == 0 {
+        format!("{reason}（{kind_label} 端口 {port} 数据面）")
+    } else {
+        format!("{reason}（{kind_label} 端口 {port} 数据面；另有 {suppressed} 条同类拒绝被折叠）")
+    };
+    crate::audit::AuditEvent::new(crate::audit::kind::LOGIN_DENIED, false)
+        .ip(ip.to_string())
+        .detail(detail)
+}
+
 /// 三种虚拟主机共用的运行期选项。
 ///
 /// 早先 `run_vhost` 只有一个 `tcpmux_passthrough: bool`，再加参数就要破 7 个了；
@@ -109,11 +140,15 @@ pub async fn run_vhost(
                 // `handle_frp_stream` 那边回统一文案是同一个理由。
                 let sec = registry.security();
                 if let Err(reason) = sec.check_ip(peer.ip()) {
-                    registry.audit().record(
-                        crate::audit::AuditEvent::new(crate::audit::kind::LOGIN_DENIED, false)
-                            .ip(peer.ip().to_string())
-                            .detail(format!("{reason}（{} 端口 {port} 数据面）", kind.label())),
-                    );
+                    // 审计 58：不在 accept 循环里同步落盘 —— 交给后台任务，
+                    // 并用折叠器限流（ACL 拒绝可由未认证对手任意触发）。
+                    let (emit, suppressed) = ACL_DENY_AUDIT.allow_with_metadata();
+                    if emit {
+                        let ev =
+                            acl_denied_event(peer.ip(), port, kind.label(), &reason, suppressed);
+                        let registry = registry.clone();
+                        tokio::spawn(async move { registry.audit().record(ev) });
+                    }
                     debug!(%peer, kind = kind.label(), "数据面 IP 访问控制拒绝：{reason}");
                     continue;
                 }
@@ -473,5 +508,43 @@ mod tests {
             matches!(r, Ok(Ok(0)) | Ok(Err(_))),
             "首包超时后连接必须被关闭（H11），实际 {r:?}"
         );
+    }
+    /// 审计 58：ACL 拒绝事件仍要记录（异步落盘），被折叠的条数写进 detail。
+    #[test]
+    fn acl_拒绝事件带折叠计数() {
+        let ev = acl_denied_event(
+            "10.0.0.1".parse().unwrap(),
+            8080,
+            "http",
+            "IP 不在允许列表",
+            0,
+        );
+        assert_eq!(ev.kind, crate::audit::kind::LOGIN_DENIED);
+        assert!(!ev.ok);
+        assert_eq!(ev.ip, "10.0.0.1");
+        assert!(ev.detail.contains("8080 数据面"), "{}", ev.detail);
+
+        let ev = acl_denied_event(
+            "10.0.0.1".parse().unwrap(),
+            8080,
+            "http",
+            "IP 不在允许列表",
+            7,
+        );
+        assert!(ev.detail.contains("7 条同类拒绝被折叠"), "{}", ev.detail);
+    }
+
+    /// 审计 58：折叠器按窗口限流（2 条/窗口），被压制的条数在下一个放行点汇总。
+    #[test]
+    fn acl_拒绝审计按窗口折叠() {
+        let gate = nfrp_common::util::RateLimited::new(2, Duration::from_millis(30));
+        assert!(gate.allow());
+        assert!(gate.allow());
+        assert!(!gate.allow());
+        assert!(!gate.allow());
+        std::thread::sleep(Duration::from_millis(40));
+        let (ok, suppressed) = gate.allow_with_metadata();
+        assert!(ok);
+        assert_eq!(suppressed, 2);
     }
 }

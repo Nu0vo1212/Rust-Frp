@@ -12,10 +12,30 @@ const MAX_RECORDS: usize = 4;
 /// 累计读取上限。
 const MAX_BYTES: usize = 32 * 1024;
 
+/// 嗅探的读超时（审计 46：原先没有超时，未认证 slowloris 可以挂住读循环）。
+const SNI_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// 读出一个 ClientHello，返回 `(SNI, 原始字节)`。
 ///
 /// 原始字节必须原样转发给上游，否则 TLS 握手会失败。
 pub async fn sniff_client_hello<S: AsyncRead + Unpin>(
+    stream: &mut S,
+) -> Result<(Option<String>, Vec<u8>)> {
+    sniff_client_hello_with_timeout(stream, SNI_READ_TIMEOUT).await
+}
+
+/// 同 [`sniff_client_hello`]，但超时可调（测试用，避免等 10 秒）。
+async fn sniff_client_hello_with_timeout<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    timeout: std::time::Duration,
+) -> Result<(Option<String>, Vec<u8>)> {
+    match tokio::time::timeout(timeout, sniff_client_hello_inner(stream)).await {
+        Ok(r) => r,
+        Err(_) => bail!("嗅探 ClientHello 超时（{timeout:?} 内未读完）"),
+    }
+}
+
+async fn sniff_client_hello_inner<S: AsyncRead + Unpin>(
     stream: &mut S,
 ) -> Result<(Option<String>, Vec<u8>)> {
     let mut raw: Vec<u8> = Vec::new();
@@ -185,6 +205,35 @@ mod tests {
             parse_sni(&payload).unwrap().as_deref(),
             Some("test.example.com")
         );
+    }
+
+    /// 永不就绪的读端（审计 46 用）。
+    struct Stuck;
+
+    impl AsyncRead for Stuck {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// 审计 46：嗅探读循环必须有超时，未认证 slowloris 不能无限挂住它。
+    #[test]
+    fn 嗅探超时必须返回错误() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut s = Stuck;
+            let r =
+                sniff_client_hello_with_timeout(&mut s, std::time::Duration::from_millis(30)).await;
+            let e = r.expect_err("嗅探必须超时返回错误");
+            assert!(format!("{e:#}").contains("超时"), "{e:#}");
+        });
     }
 
     #[test]

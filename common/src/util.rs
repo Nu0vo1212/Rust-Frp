@@ -118,6 +118,15 @@ impl RateLimited {
         self.allow_with_metadata().0
     }
 
+    /// 取走累计的压制条数（审计 58 复核）。
+    ///
+    /// 折叠计数原先只挂在"下一条放行事件"上：如果之后一直没有新事件，
+    /// 这批计数永远不会落盘。空闲时由定时任务调用它把尾数汇总出去。
+    pub fn take_suppressed(&self) -> u64 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut g.suppressed)
+    }
+
     /// 同 [`Self::allow`]，但额外返回"本窗口内已被压制的条数"。
     ///
     /// 调用方可以在放行时把压制数一起打出来，避免"看起来什么都没发生"

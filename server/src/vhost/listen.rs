@@ -57,6 +57,31 @@ const VISITOR_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(12);
 static ACL_DENY_AUDIT: nfrp_common::util::RateLimited =
     nfrp_common::util::RateLimited::with_reporting(2, Duration::from_secs(5));
 
+/// 折叠计数的空闲汇总（审计 58 复核）。
+///
+/// 每 5 秒（与折叠窗口一致）看一眼还有没有没报告的压制条数，有就落一条
+/// 汇总审计。用 `Weak` 持有 registry：registry 释放后任务自行退出。
+fn spawn_acl_deny_flush(registry: &Arc<Registry>) {
+    let weak = Arc::downgrade(registry);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // 丢掉立即触发的那次
+        loop {
+            tick.tick().await;
+            let Some(registry) = weak.upgrade() else {
+                break;
+            };
+            let n = ACL_DENY_AUDIT.take_suppressed();
+            if n > 0 {
+                let ev = crate::audit::AuditEvent::new(crate::audit::kind::LOGIN_DENIED, false)
+                    .detail(format!("ACL 拒绝折叠汇总：本窗口另有 {n} 条同类拒绝被折叠"));
+                registry.audit().record(ev);
+            }
+        }
+    });
+}
+
 /// 组装一条 ACL 拒绝的审计事件（审计 58）。
 fn acl_denied_event(
     ip: std::net::IpAddr,
@@ -126,6 +151,10 @@ pub async fn run_vhost(
 ) {
     let kind = opts.kind;
     info!("{} 虚拟主机已启动，监听 :{port}", kind.label());
+    // 审计 58 复核：折叠计数的尾数不能丢 —— 空闲时定时把还没报告的压制
+    // 条数汇总成一条审计事件落盘（原先只挂在下一条放行事件上，若之后
+    // 再无新事件，这批计数永远不落盘）。
+    spawn_acl_deny_flush(&registry);
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
@@ -546,5 +575,17 @@ mod tests {
         let (ok, suppressed) = gate.allow_with_metadata();
         assert!(ok);
         assert_eq!(suppressed, 2);
+    }
+
+    /// 审计 58 复核：窗口之后一直没有新事件时，折叠计数的尾数不能丢 ——
+    /// `take_suppressed` 让空闲汇总任务把尾数取走并清零。
+    #[test]
+    fn acl_拒绝折叠计数的尾数可以被取走() {
+        let gate = nfrp_common::util::RateLimited::new(1, Duration::from_millis(30));
+        assert!(gate.allow());
+        assert!(!gate.allow());
+        assert!(!gate.allow());
+        assert_eq!(gate.take_suppressed(), 2, "空闲汇总要能取到尾数");
+        assert_eq!(gate.take_suppressed(), 0, "取走之后必须清零，不能重复上报");
     }
 }

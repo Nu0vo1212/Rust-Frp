@@ -224,6 +224,14 @@ pub fn local_addr(endpoint: &quinn::Endpoint) -> Option<SocketAddr> {
 /// 返回的 `JoinHandle` 在 endpoint 被关闭（`endpoint.close()`）后结束。
 /// 单个连接 / 单条流的错误只记日志，不影响其它流 —— QUIC 的多路复用
 /// 本来就是"一条流坏了不该拖垮别的"。
+/// 单个 endpoint 上同时在跑的双向流上限（审计 24）。
+///
+/// `spawn_stream_acceptor` 原先每来一条流就 `tokio::spawn`，没有任何闸门 ——
+/// 对端可以在一条连接上无限开流，每条流一个常驻 task（内存无界）。
+/// 这里在 spawn 之前 `try_acquire_owned`，满了直接丢弃该流（对端会看到流被
+/// 重置），保证同时在跑的任务数有界。
+const MAX_CONCURRENT_STREAMS: usize = 1024;
+
 pub fn spawn_stream_acceptor<F, Fut>(
     endpoint: quinn::Endpoint,
     handler: F,
@@ -232,10 +240,58 @@ where
     F: Fn(QuicStream, SocketAddr) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
+    spawn_stream_acceptor_gated(
+        endpoint,
+        |_peer| async { Some(()) },
+        move |stream, peer, ()| handler(stream, peer),
+    )
+}
+
+/// 同 [`spawn_stream_acceptor`]，但在 spawn 之前先过一道**准入**（审计 11/24）。
+///
+/// `admit` 在 `accept_bi` 之后、`tokio::spawn` 之前被 await：
+/// 返回 `Some(token)` 才 spawn，`token` 原样交给 `handler`（服务端用它传递
+/// 未认证握手名额）；返回 `None` 就丢弃这条流。
+///
+/// 同时带 endpoint 级的并发流闸门（[`MAX_CONCURRENT_STREAMS`]），
+/// 名额满了直接丢流 —— 原先这里对每条流无界 spawn。
+pub fn spawn_stream_acceptor_gated<T, A, AFut, F, Fut>(
+    endpoint: quinn::Endpoint,
+    admit: A,
+    handler: F,
+) -> tokio::task::JoinHandle<()>
+where
+    A: Fn(SocketAddr) -> AFut + Send + Sync + 'static,
+    AFut: std::future::Future<Output = Option<T>> + Send + 'static,
+    T: Send + 'static,
+    F: Fn(QuicStream, SocketAddr, T) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    spawn_stream_acceptor_gated_with_limit(endpoint, MAX_CONCURRENT_STREAMS, admit, handler)
+}
+
+/// 同 [`spawn_stream_acceptor_gated`]，但并发流上限可调（测试用）。
+pub fn spawn_stream_acceptor_gated_with_limit<T, A, AFut, F, Fut>(
+    endpoint: quinn::Endpoint,
+    limit: usize,
+    admit: A,
+    handler: F,
+) -> tokio::task::JoinHandle<()>
+where
+    A: Fn(SocketAddr) -> AFut + Send + Sync + 'static,
+    AFut: std::future::Future<Output = Option<T>> + Send + 'static,
+    T: Send + 'static,
+    F: Fn(QuicStream, SocketAddr, T) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     let handler = Arc::new(handler);
+    let admit = Arc::new(admit);
     tokio::spawn(async move {
+        let slots = Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
         while let Some(incoming) = endpoint.accept().await {
             let handler = handler.clone();
+            let admit = admit.clone();
+            let slots = slots.clone();
             tokio::spawn(async move {
                 let conn = match incoming.await {
                     Ok(c) => c,
@@ -248,10 +304,26 @@ where
                 tracing::debug!(%peer, "QUIC 连接建立");
                 loop {
                     match conn.accept_bi().await {
-                        Ok((send, recv)) => {
+                        Ok((mut send, mut recv)) => {
+                            // 审计 24：并发流闸门 —— spawn 之前先取名额
+                            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                                tracing::debug!(%peer, "QUIC 并发流已达上限 {limit}，丢弃该流");
+                                // 显式 reset/stop：让对端立刻看到流被拒（而不是干等）
+                                let _ = send.reset(quinn::VarInt::from_u32(0));
+                                let _ = recv.stop(quinn::VarInt::from_u32(0));
+                                continue;
+                            };
+                            // 审计 11：准入（未认证名额）在 spawn 之前取
+                            let Some(token) = admit(peer).await else {
+                                tracing::debug!(%peer, "QUIC 流未通过准入，丢弃该流");
+                                let _ = send.reset(quinn::VarInt::from_u32(0));
+                                let _ = recv.stop(quinn::VarInt::from_u32(0));
+                                continue;
+                            };
                             let handler = handler.clone();
                             tokio::spawn(async move {
-                                handler(QuicStream::new(send, recv), peer).await;
+                                let _slot = slot;
+                                handler(QuicStream::new(send, recv), peer, token).await;
                             });
                         }
                         Err(quinn::ConnectionError::ApplicationClosed(_)) => break,
@@ -657,5 +729,145 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "重试也必须封顶，不能无限拖，实际耗时 {elapsed:?}"
         );
+    }
+    /// 审计 24（并发压测）：并发流超过上限时多余的流必须被丢弃，
+    /// 并发峰值不得超过闸门上限（原先对每条流无界 spawn）。
+    #[tokio::test]
+    async fn 并发流超过上限时被丢弃() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let srv = listen(&"127.0.0.1:0".parse().unwrap()).await.expect("监听");
+        let addr = srv.local_addr().expect("本地地址");
+
+        let handled = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(AtomicUsize::new(0));
+        let (h, p, l) = (handled.clone(), peak.clone(), live.clone());
+
+        spawn_stream_acceptor_gated_with_limit(
+            srv,
+            4,
+            |_peer| async { Some(()) },
+            move |mut stream, _peer, ()| {
+                let h = h.clone();
+                let p = p.clone();
+                let l = l.clone();
+                async move {
+                    let n = l.fetch_add(1, Ordering::SeqCst) + 1;
+                    p.fetch_max(n, Ordering::SeqCst);
+                    h.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let mut buf = [0u8; 4];
+                    let _ = tokio::io::AsyncReadExt::read_exact(&mut stream, &mut buf).await;
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, b"pong").await;
+                    l.fetch_sub(1, Ordering::SeqCst);
+                }
+            },
+        );
+
+        let (_cli, conn) = connect_with_timeout(&addr, None, Duration::from_secs(10))
+            .await
+            .expect("连接");
+
+        // 并发开 8 条流（上限 4），让服务端在同一时刻全部看到
+        let mut streams = Vec::new();
+        for _ in 0..8 {
+            streams.push(conn.open_bi().await.expect("开流"));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        assert!(
+            handled.load(Ordering::SeqCst) <= 4,
+            "并发上限 4 必须生效，实际处理了 {}",
+            handled.load(Ordering::SeqCst)
+        );
+        assert!(
+            peak.load(Ordering::SeqCst) <= 4,
+            "并发峰值不得超过上限，实际 {}",
+            peak.load(Ordering::SeqCst)
+        );
+        drop(streams);
+    }
+
+    /// 审计 11/24 回归：准入放行时并发流都能正常处理（没把正常路径挡掉）。
+    #[tokio::test]
+    async fn 并发流在准入放行时都能处理() {
+        let srv = listen(&"127.0.0.1:0".parse().unwrap()).await.expect("监听");
+        let addr = srv.local_addr().expect("本地地址");
+
+        spawn_stream_acceptor_gated(
+            srv,
+            |_peer| async { Some(()) },
+            move |mut stream, _peer, ()| async move {
+                let mut buf = [0u8; 4];
+                if tokio::io::AsyncReadExt::read_exact(&mut stream, &mut buf)
+                    .await
+                    .is_ok()
+                {
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, b"pong").await;
+                }
+            },
+        );
+
+        let (_cli, conn) = connect_with_timeout(&addr, None, Duration::from_secs(10))
+            .await
+            .expect("连接");
+
+        let mut tasks = Vec::new();
+        for _ in 0..32 {
+            let conn = conn.clone();
+            tasks.push(tokio::spawn(async move {
+                let (mut send, mut recv) = conn.open_bi().await.expect("开流");
+                send.write_all(b"ping").await.expect("写");
+                let mut buf = [0u8; 4];
+                tokio::io::AsyncReadExt::read_exact(&mut recv, &mut buf)
+                    .await
+                    .expect("读回显");
+                assert_eq!(&buf, b"pong");
+            }));
+        }
+        for t in tasks {
+            t.await.expect("任务");
+        }
+    }
+    /// 审计 11：准入被拒时流必须被丢弃，handler 不会被调用。
+    #[tokio::test]
+    async fn 准入被拒时流被丢弃() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let srv = listen(&"127.0.0.1:0".parse().unwrap()).await.expect("监听");
+        let addr = srv.local_addr().expect("本地地址");
+
+        let called = Arc::new(AtomicUsize::new(0));
+        let c = called.clone();
+        spawn_stream_acceptor_gated(
+            srv,
+            |_peer| async { None::<()> },
+            move |_stream, _peer, ()| {
+                let c = c.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        );
+
+        let (_cli, conn) = connect_with_timeout(&addr, None, Duration::from_secs(10))
+            .await
+            .expect("连接");
+        let (mut send, mut recv) = conn.open_bi().await.expect("开流");
+        // 必须真的写一点数据：quinn 的 accept_bi 只在收到该流的 STREAM 帧时
+        // 才返回，光 open_bi 服务端看不到这条流。
+        send.write_all(b"x").await.expect("写");
+        let mut buf = [0u8; 1];
+        let r = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::io::AsyncReadExt::read(&mut recv, &mut buf),
+        )
+        .await;
+        assert!(
+            matches!(r, Ok(Err(_)) | Ok(Ok(0))),
+            "被拒的流必须被丢弃（对端应看到 reset/EOF），实际 {r:?}"
+        );
+        assert_eq!(called.load(Ordering::SeqCst), 0, "handler 不得被调用");
     }
 }

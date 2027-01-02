@@ -37,7 +37,7 @@ use crate::{
 };
 
 use super::conn::{handle_conn, handle_frp_stream, handle_stream};
-use super::preauth::PreauthSlot;
+use super::preauth::{acquire_preauth_slot, preauth_gate, PreauthSlot};
 
 /// **认证前连接失败日志的折叠器**。
 ///
@@ -312,26 +312,32 @@ pub async fn serve_on_with(
         );
         let cfg_q = cfg.clone();
         let reg_q = registry.clone();
-        frp::quic::spawn_stream_acceptor(endpoint, move |stream, peer| {
-            let cfg = cfg_q.clone();
-            let registry = reg_q.clone();
-            async move {
-                // 复用与 TCP 完全相同的入口：preamble 识别、认证、授权、
-                // 能力协商都在 `handle_frp_stream` 里，两条传输没有分叉逻辑。
-                if let Err(e) = handle_frp_stream(
-                    Box::pin(stream),
-                    peer,
-                    cfg,
-                    registry,
-                    PreauthSlot::Deferred,
-                    None,
-                )
-                .await
-                {
-                    debug!(%peer, "NLink QUIC 流结束：{e:#}");
+        // 审计 11/24：准入（未认证握手名额）在 spawn 之前取 —— 原先每条流
+        // 先 spawn 再在 `handle_frp_stream` 里取名额，攻击者可以无界堆 task。
+        frp::quic::spawn_stream_acceptor_gated(
+            endpoint,
+            move |_peer| async move { acquire_preauth_slot(preauth_gate()).await },
+            move |stream, peer, permit| {
+                let cfg = cfg_q.clone();
+                let registry = reg_q.clone();
+                async move {
+                    // 复用与 TCP 完全相同的入口：preamble 识别、认证、授权、
+                    // 能力协商都在 `handle_frp_stream` 里，两条传输没有分叉逻辑。
+                    if let Err(e) = handle_frp_stream(
+                        Box::pin(stream),
+                        peer,
+                        cfg,
+                        registry,
+                        PreauthSlot::Preacquired(permit),
+                        None,
+                    )
+                    .await
+                    {
+                        debug!(%peer, "NLink QUIC 流结束：{e:#}");
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     // ---- NLink 续传过期回收 ----
@@ -639,6 +645,12 @@ pub async fn serve_on_with(
                             debug!(%peer, "IP 访问控制拒绝：{reason}");
                             continue;
                         }
+                        // 审计 10：先取未认证握手名额，再 spawn —— 原先 spawn 之后
+                        // 才在 `handle_stream` 里取，每条流的 future 已经分配出来。
+                        let Some(permit) = acquire_preauth_slot(preauth_gate()).await else {
+                            debug!(%peer, "未认证握手名额已满，丢弃 QUIC 流");
+                            continue;
+                        };
                         let cfg = cfg.clone();
                         let registry = registry.clone();
                         tokio::spawn(async move {
@@ -650,7 +662,7 @@ pub async fn serve_on_with(
                                 cfg,
                                 registry,
                                 true,
-                                PreauthSlot::Deferred,
+                                PreauthSlot::Preacquired(permit),
                             )
                             .await
                             {

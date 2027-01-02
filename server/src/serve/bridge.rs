@@ -265,15 +265,6 @@ pub async fn bridge(user: PendingUser, work: WorkItem, registry: &Arc<Registry>)
     Ok(())
 }
 
-/// SUDP 配对：把一条已握手成功的 visitor 连接（`conn`）与 provider 的一条工作连接（`work`）
-/// 组成一条 UDP 帧双向通道。
-///
-/// 与官方 SUDP 一致：
-/// * visitor 侧跑 `UdpPacket` 帧（type 13），`remote_addr` 标识"本地应用进程"；
-/// * provider 侧同样跑 `UdpPacket` 帧（`udp_proxy::run` 里的那套）；
-/// * 服务端只是把**整条 `UdpPacket` 帧（含 `remote_addr`）**原样在两端之间搬过来，
-///   不解析 payload —— 这样 provider 侧仍能按 `remote_addr` 把响应写回正确的本地应用；
-/// * UDP 编码（JSON / 二进制）必须跟控制会话协商值一致。
 /// SUDP 桥接每条方向的中继队列深度（审计 18）。
 ///
 /// 每条 `UdpPacket` 最大约 64 KiB；原先 1024 深 × 2 方向 ≈ 128 MiB/bridge。
@@ -288,6 +279,15 @@ fn acquire_sudp_permit(registry: &Registry) -> Option<crate::limits::Permit> {
     registry.try_acquire_global_conn()
 }
 
+/// SUDP 配对：把一条已握手成功的 visitor 连接（`conn`）与 provider 的一条工作连接（`work`）
+/// 组成一条 UDP 帧双向通道。
+///
+/// 与官方 SUDP 一致：
+/// * visitor 侧跑 `UdpPacket` 帧（type 13），`remote_addr` 标识"本地应用进程"；
+/// * provider 侧同样跑 `UdpPacket` 帧（`udp_proxy::run` 里的那套）；
+/// * 服务端只是把**整条 `UdpPacket` 帧（含 `remote_addr`）**原样在两端之间搬过来，
+///   不解析 payload —— 这样 provider 侧仍能按 `remote_addr` 把响应写回正确的本地应用；
+/// * UDP 编码（JSON / 二进制）必须跟控制会话协商值一致。
 pub(super) fn spawn_sudp_bridge(
     conn: FrpConn,
     work: WorkItem,
@@ -482,9 +482,8 @@ mod tests {
             acquire_sudp_permit(&registry).is_some(),
             "名额归还后应当放行"
         );
-        assert!(
-            SUDP_CHANNEL_CAP <= 64,
-            "中继队列必须保持浅，实际 {SUDP_CHANNEL_CAP}"
-        );
+        const {
+            assert!(SUDP_CHANNEL_CAP <= 64, "中继队列必须保持浅（<= 64）");
+        }
     }
 }

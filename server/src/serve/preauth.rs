@@ -76,6 +76,10 @@ pub(super) async fn acquire_preauth_slot_with(
 /// "…断开" + 合法会话端口）。三态后语义唯一：
 pub(super) enum PreauthSlot {
     /// 直连路径：由 `handle_frp_stream` 在 ACL 之后自己取名额。
+    ///
+    /// 关掉 `kcp` / QUIC 相关 feature 时可能无人构造（只剩直连路径），
+    /// 保留该变体是为了语义完整。
+    #[allow(dead_code)]
     Deferred,
     /// mux 未认证会话：accept 循环已在 spawn 之前取好名额（内存封顶关键）。
     Preacquired(tokio::sync::SemaphorePermit<'static>),

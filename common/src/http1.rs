@@ -593,7 +593,7 @@ mod tests {
 
     /// 审计 45：请求头超过 MAX_HEAD 就停止读取（原先放宽到 MAX_HEAD * 4）。
     #[tokio::test]
-    async fn 请求头超过_MAX_HEAD_就停() {
+    async fn 请求头超过_max_head_就停() {
         let big = format!("GET / HTTP/1.1\r\nX-Pad: {}", "a".repeat(MAX_HEAD * 2));
         let total = big.len() as u64;
         let mut s = std::io::Cursor::new(big.into_bytes());
@@ -607,7 +607,7 @@ mod tests {
 
     /// 审计 45：请求体有独立上限 MAX_BODY（原先只受 MAX_HEAD * 4 约束）。
     #[tokio::test]
-    async fn 请求体不得超过_MAX_BODY() {
+    async fn 请求体不得超过_max_body() {
         let head = "POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
         let mut raw = head.as_bytes().to_vec();
         raw.extend(std::iter::repeat_n(b'x', MAX_BODY * 2));

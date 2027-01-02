@@ -533,17 +533,27 @@ fn 守卫要记账流量() {
 #[test]
 fn preflight_必须校验_vnet_与_nlink_quic() {
     // vnet：开了端口但 subnet 非法 ⇒ 启动必炸，preflight 也必须报错
-    let mut c = ServerConfig::default();
-    c.vnet_port = Some(17020);
-    c.vnet.subnet = "not-a-subnet".into();
+    let c = ServerConfig {
+        vnet_port: Some(17020),
+        vnet: nfrp_common::config::VirtualNetConfig {
+            subnet: "not-a-subnet".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let e = crate::serve::preflight(&c).expect_err("非法 vnet subnet 必须被 --check 拦住");
     assert!(format!("{e:#}").contains("网段"), "{e:#}");
 
     // NLink QUIC：quic_listen 不是合法地址 ⇒ preflight 必须报错
-    let mut c = ServerConfig::default();
-    c.nlink.enable = true;
-    c.nlink.features = vec!["quic".into()];
-    c.nlink.quic_listen = "not-an-addr".into();
+    let c = ServerConfig {
+        nlink: nfrp_common::nlink::ServerNLinkConfig {
+            enable: true,
+            features: vec!["quic".into()],
+            quic_listen: "not-an-addr".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let e = crate::serve::preflight(&c).expect_err("非法 nlink.quic_listen 必须被 --check 拦住");
     assert!(format!("{e:#}").contains("quic_listen"), "{e:#}");
 }
